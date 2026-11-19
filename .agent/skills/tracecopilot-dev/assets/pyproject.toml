@@ -1,0 +1,112 @@
+[project]
+name = "tracecopilot"
+version = "0.1.0"
+description = "AI-assisted on-chain forensics copilot. Produces draft STR summaries for human review."
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "streamlit>=1.67,<2",
+    "pandas>=3.1,<4",
+    "pydantic>=2.14,<3",
+    "requests>=2.34,<3",
+    # Keep tenacity below 9.2: google-genai requires tenacity<9.2.0 (verified 2026-11-14).
+    "tenacity>=9.1,<10",
+    "python-dotenv>=1.2,<2",
+    "networkx>=3.7,<4",
+    "pyvis>=0.3.2,<0.4",
+    "jinja2>=3.1,<4",
+    "weasyprint>=70,<71",
+]
+
+[project.optional-dependencies]
+# LLM SDKs are optional and may only be imported inside tracecopilot/llm/ (enforced by `make layers`).
+llm-gemini = ["google-genai>=3.3,<4"]
+llm-openai = ["openai>=3.51,<4"]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2,<10",
+    "pytest-cov>=7.1,<8",
+    "responses>=0.26,<1",
+    "ruff>=0.17.5,<0.18",
+    "mypy>=2.4,<3",
+    "import-linter>=2.16,<3",
+    "pandas-stubs>=3.1,<4",
+    "types-requests>=2.33,<3",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["tracecopilot"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+# S = bandit-style security checks (includes "requests without timeout"), DTZ = naive datetime bans.
+select = ["E", "F", "I", "B", "UP", "S", "DTZ", "SIM"]
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+module = ["pyvis.*", "networkx.*", "weasyprint.*", "streamlit.*", "google.*", "openai.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra --strict-markers --strict-config"
+markers = [
+    "golden: deterministic golden cases for detection rules",
+    "pdf: needs WeasyPrint system libraries",
+    "live: hits the real network or a real LLM; manual only, never in CI",
+]
+
+[tool.coverage.run]
+branch = true
+source = ["tracecopilot"]
+
+# ---- import-linter: architecture boundaries (see references/architecture-and-contracts.md) ----
+[tool.importlinter]
+root_package = "tracecopilot"
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "Layered architecture"
+type = "layers"
+layers = [
+    "tracecopilot.ui",
+    "tracecopilot.pipeline",
+    "tracecopilot.report | tracecopilot.graph | tracecopilot.grounding | tracecopilot.llm | tracecopilot.detect | tracecopilot.ingest",
+    "tracecopilot.domain | tracecopilot.config",
+]
+
+[[tool.importlinter.contracts]]
+name = "LLM SDKs only inside llm"
+type = "forbidden"
+source_modules = [
+    "tracecopilot.ui", "tracecopilot.pipeline", "tracecopilot.report", "tracecopilot.graph",
+    "tracecopilot.grounding", "tracecopilot.detect", "tracecopilot.ingest",
+    "tracecopilot.domain", "tracecopilot.config",
+]
+forbidden_modules = ["openai", "google"]
+
+[[tool.importlinter.contracts]]
+name = "Network client only inside ingest"
+type = "forbidden"
+source_modules = [
+    "tracecopilot.ui", "tracecopilot.pipeline", "tracecopilot.report", "tracecopilot.graph",
+    "tracecopilot.grounding", "tracecopilot.detect", "tracecopilot.llm",
+    "tracecopilot.domain", "tracecopilot.config",
+]
+forbidden_modules = ["requests"]
