@@ -1,0 +1,32 @@
+{
+  "additionalProperties": false,
+  "description": "A single Bitcoin transaction input or output leg (UTXO model).",
+  "properties": {
+    "address": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Address"
+    },
+    "index": {
+      "title": "Index",
+      "type": "integer"
+    },
+    "value_sat": {
+      "title": "Value Sat",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "index",
+    "address",
+    "value_sat"
+  ],
+  "title": "BtcLeg",
+  "type": "object"
+}

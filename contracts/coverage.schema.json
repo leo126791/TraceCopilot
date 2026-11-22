@@ -1,0 +1,59 @@
+{
+  "additionalProperties": false,
+  "description": "Explicit scope and completeness record for fetched transaction data.",
+  "properties": {
+    "complete": {
+      "title": "Complete",
+      "type": "boolean"
+    },
+    "newest": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Newest"
+    },
+    "notes": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Notes",
+      "type": "array"
+    },
+    "oldest": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Oldest"
+    },
+    "requested": {
+      "title": "Requested",
+      "type": "integer"
+    },
+    "returned": {
+      "title": "Returned",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "requested",
+    "returned",
+    "complete",
+    "oldest",
+    "newest",
+    "notes"
+  ],
+  "title": "Coverage",
+  "type": "object"
+}

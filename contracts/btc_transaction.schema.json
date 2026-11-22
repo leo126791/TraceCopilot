@@ -1,0 +1,119 @@
+{
+  "$defs": {
+    "BtcLeg": {
+      "additionalProperties": false,
+      "description": "A single Bitcoin transaction input or output leg (UTXO model).",
+      "properties": {
+        "address": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Address"
+        },
+        "index": {
+          "title": "Index",
+          "type": "integer"
+        },
+        "value_sat": {
+          "title": "Value Sat",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "index",
+        "address",
+        "value_sat"
+      ],
+      "title": "BtcLeg",
+      "type": "object"
+    },
+    "Provenance": {
+      "additionalProperties": false,
+      "description": "Audit metadata describing where and when a record was fetched.",
+      "properties": {
+        "fetched_at": {
+          "format": "date-time",
+          "title": "Fetched At",
+          "type": "string"
+        },
+        "raw_ref": {
+          "title": "Raw Ref",
+          "type": "string"
+        },
+        "source_api": {
+          "title": "Source Api",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source_api",
+        "fetched_at",
+        "raw_ref"
+      ],
+      "title": "Provenance",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "A normalized Bitcoin UTXO transaction preserving multi-input/multi-output legs.",
+  "properties": {
+    "block_time": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Block Time"
+    },
+    "confirmed": {
+      "title": "Confirmed",
+      "type": "boolean"
+    },
+    "inputs": {
+      "items": {
+        "$ref": "#/$defs/BtcLeg"
+      },
+      "title": "Inputs",
+      "type": "array"
+    },
+    "kind": {
+      "const": "btc",
+      "default": "btc",
+      "title": "Kind",
+      "type": "string"
+    },
+    "outputs": {
+      "items": {
+        "$ref": "#/$defs/BtcLeg"
+      },
+      "title": "Outputs",
+      "type": "array"
+    },
+    "provenance": {
+      "$ref": "#/$defs/Provenance"
+    },
+    "tx_hash": {
+      "title": "Tx Hash",
+      "type": "string"
+    }
+  },
+  "required": [
+    "tx_hash",
+    "confirmed",
+    "block_time",
+    "inputs",
+    "outputs",
+    "provenance"
+  ],
+  "title": "BtcTransaction",
+  "type": "object"
+}

@@ -1,0 +1,336 @@
+{
+  "$defs": {
+    "BtcLeg": {
+      "additionalProperties": false,
+      "description": "A single Bitcoin transaction input or output leg (UTXO model).",
+      "properties": {
+        "address": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Address"
+        },
+        "index": {
+          "title": "Index",
+          "type": "integer"
+        },
+        "value_sat": {
+          "title": "Value Sat",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "index",
+        "address",
+        "value_sat"
+      ],
+      "title": "BtcLeg",
+      "type": "object"
+    },
+    "BtcTransaction": {
+      "additionalProperties": false,
+      "description": "A normalized Bitcoin UTXO transaction preserving multi-input/multi-output legs.",
+      "properties": {
+        "block_time": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Block Time"
+        },
+        "confirmed": {
+          "title": "Confirmed",
+          "type": "boolean"
+        },
+        "inputs": {
+          "items": {
+            "$ref": "#/$defs/BtcLeg"
+          },
+          "title": "Inputs",
+          "type": "array"
+        },
+        "kind": {
+          "const": "btc",
+          "default": "btc",
+          "title": "Kind",
+          "type": "string"
+        },
+        "outputs": {
+          "items": {
+            "$ref": "#/$defs/BtcLeg"
+          },
+          "title": "Outputs",
+          "type": "array"
+        },
+        "provenance": {
+          "$ref": "#/$defs/Provenance"
+        },
+        "tx_hash": {
+          "title": "Tx Hash",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tx_hash",
+        "confirmed",
+        "block_time",
+        "inputs",
+        "outputs",
+        "provenance"
+      ],
+      "title": "BtcTransaction",
+      "type": "object"
+    },
+    "Chain": {
+      "description": "Supported MVP blockchains.",
+      "enum": [
+        "ethereum",
+        "bitcoin"
+      ],
+      "title": "Chain",
+      "type": "string"
+    },
+    "Coverage": {
+      "additionalProperties": false,
+      "description": "Explicit scope and completeness record for fetched transaction data.",
+      "properties": {
+        "complete": {
+          "title": "Complete",
+          "type": "boolean"
+        },
+        "newest": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Newest"
+        },
+        "notes": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Notes",
+          "type": "array"
+        },
+        "oldest": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Oldest"
+        },
+        "requested": {
+          "title": "Requested",
+          "type": "integer"
+        },
+        "returned": {
+          "title": "Returned",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "requested",
+        "returned",
+        "complete",
+        "oldest",
+        "newest",
+        "notes"
+      ],
+      "title": "Coverage",
+      "type": "object"
+    },
+    "EvmTransfer": {
+      "additionalProperties": false,
+      "description": "A normalized Ethereum value transfer (native ETH or ERC-20 token log).",
+      "properties": {
+        "amount": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "title": "Amount"
+        },
+        "amount_raw": {
+          "title": "Amount Raw",
+          "type": "string"
+        },
+        "asset_contract": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Asset Contract"
+        },
+        "asset_symbol": {
+          "title": "Asset Symbol",
+          "type": "string"
+        },
+        "block_time": {
+          "format": "date-time",
+          "title": "Block Time",
+          "type": "string"
+        },
+        "decimals": {
+          "title": "Decimals",
+          "type": "integer"
+        },
+        "from_addr": {
+          "title": "From Addr",
+          "type": "string"
+        },
+        "kind": {
+          "const": "evm",
+          "default": "evm",
+          "title": "Kind",
+          "type": "string"
+        },
+        "log_index": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Log Index"
+        },
+        "provenance": {
+          "$ref": "#/$defs/Provenance"
+        },
+        "to_addr": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "To Addr"
+        },
+        "tx_hash": {
+          "title": "Tx Hash",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tx_hash",
+        "log_index",
+        "block_time",
+        "from_addr",
+        "to_addr",
+        "asset_symbol",
+        "asset_contract",
+        "decimals",
+        "amount_raw",
+        "amount",
+        "provenance"
+      ],
+      "title": "EvmTransfer",
+      "type": "object"
+    },
+    "Provenance": {
+      "additionalProperties": false,
+      "description": "Audit metadata describing where and when a record was fetched.",
+      "properties": {
+        "fetched_at": {
+          "format": "date-time",
+          "title": "Fetched At",
+          "type": "string"
+        },
+        "raw_ref": {
+          "title": "Raw Ref",
+          "type": "string"
+        },
+        "source_api": {
+          "title": "Source Api",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source_api",
+        "fetched_at",
+        "raw_ref"
+      ],
+      "title": "Provenance",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Normalized investigation case input passed from ingest to downstream layers.",
+  "properties": {
+    "case_id": {
+      "title": "Case Id",
+      "type": "string"
+    },
+    "chain": {
+      "$ref": "#/$defs/Chain"
+    },
+    "coverage": {
+      "$ref": "#/$defs/Coverage"
+    },
+    "target_address": {
+      "title": "Target Address",
+      "type": "string"
+    },
+    "transactions": {
+      "items": {
+        "discriminator": {
+          "mapping": {
+            "btc": "#/$defs/BtcTransaction",
+            "evm": "#/$defs/EvmTransfer"
+          },
+          "propertyName": "kind"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/$defs/EvmTransfer"
+          },
+          {
+            "$ref": "#/$defs/BtcTransaction"
+          }
+        ]
+      },
+      "title": "Transactions",
+      "type": "array"
+    }
+  },
+  "required": [
+    "case_id",
+    "chain",
+    "target_address",
+    "transactions",
+    "coverage"
+  ],
+  "title": "CaseBundle",
+  "type": "object"
+}

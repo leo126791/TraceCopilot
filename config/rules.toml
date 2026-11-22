@@ -1,0 +1,4 @@
+# 偵測規則閾值設定檔。
+# 依 SKILL.md §8 與 references/architecture-and-contracts.md §4：
+# 實作 detect/ 模組時，若由 agent 提出暫定閾值，須標註 PROVISIONAL = true 並記錄於 ADR，
+# 待人類確認後才改為 false。任務 0（骨架階段）不預先寫死業務閾值。

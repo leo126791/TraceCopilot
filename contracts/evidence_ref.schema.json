@@ -1,0 +1,87 @@
+{
+  "additionalProperties": false,
+  "description": "A single on-chain transaction reference cited by an LLM explanation.",
+  "properties": {
+    "amount": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Amount"
+    },
+    "asset_symbol": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Asset Symbol"
+    },
+    "from_addr": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "From Addr"
+    },
+    "log_index": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Log Index"
+    },
+    "time_utc": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Time Utc"
+    },
+    "to_addr": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "To Addr"
+    },
+    "tx_hash": {
+      "title": "Tx Hash",
+      "type": "string"
+    }
+  },
+  "required": [
+    "tx_hash"
+  ],
+  "title": "EvidenceRef",
+  "type": "object"
+}

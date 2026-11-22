@@ -1,0 +1,26 @@
+{
+  "additionalProperties": false,
+  "description": "Audit metadata describing where and when a record was fetched.",
+  "properties": {
+    "fetched_at": {
+      "format": "date-time",
+      "title": "Fetched At",
+      "type": "string"
+    },
+    "raw_ref": {
+      "title": "Raw Ref",
+      "type": "string"
+    },
+    "source_api": {
+      "title": "Source Api",
+      "type": "string"
+    }
+  },
+  "required": [
+    "source_api",
+    "fetched_at",
+    "raw_ref"
+  ],
+  "title": "Provenance",
+  "type": "object"
+}

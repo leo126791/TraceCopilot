@@ -1,0 +1,127 @@
+{
+  "$defs": {
+    "Provenance": {
+      "additionalProperties": false,
+      "description": "Audit metadata describing where and when a record was fetched.",
+      "properties": {
+        "fetched_at": {
+          "format": "date-time",
+          "title": "Fetched At",
+          "type": "string"
+        },
+        "raw_ref": {
+          "title": "Raw Ref",
+          "type": "string"
+        },
+        "source_api": {
+          "title": "Source Api",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source_api",
+        "fetched_at",
+        "raw_ref"
+      ],
+      "title": "Provenance",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "A normalized Ethereum value transfer (native ETH or ERC-20 token log).",
+  "properties": {
+    "amount": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "title": "Amount"
+    },
+    "amount_raw": {
+      "title": "Amount Raw",
+      "type": "string"
+    },
+    "asset_contract": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Asset Contract"
+    },
+    "asset_symbol": {
+      "title": "Asset Symbol",
+      "type": "string"
+    },
+    "block_time": {
+      "format": "date-time",
+      "title": "Block Time",
+      "type": "string"
+    },
+    "decimals": {
+      "title": "Decimals",
+      "type": "integer"
+    },
+    "from_addr": {
+      "title": "From Addr",
+      "type": "string"
+    },
+    "kind": {
+      "const": "evm",
+      "default": "evm",
+      "title": "Kind",
+      "type": "string"
+    },
+    "log_index": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Log Index"
+    },
+    "provenance": {
+      "$ref": "#/$defs/Provenance"
+    },
+    "to_addr": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "To Addr"
+    },
+    "tx_hash": {
+      "title": "Tx Hash",
+      "type": "string"
+    }
+  },
+  "required": [
+    "tx_hash",
+    "log_index",
+    "block_time",
+    "from_addr",
+    "to_addr",
+    "asset_symbol",
+    "asset_contract",
+    "decimals",
+    "amount_raw",
+    "amount",
+    "provenance"
+  ],
+  "title": "EvmTransfer",
+  "type": "object"
+}

@@ -1,0 +1,14 @@
+# model 與 verified_on 由人類對照官方文件後填寫，agent 不得猜測或補值。
+[providers.gemini]
+model = "TODO"
+verified_on = ""            # YYYY-MM-DD
+max_input_items = 50
+max_output_tokens = 2000
+timeout_s = 60
+
+[providers.openai]
+model = "TODO"
+verified_on = ""
+max_input_items = 50
+max_output_tokens = 2000
+timeout_s = 60

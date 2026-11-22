@@ -1,0 +1,67 @@
+{
+  "additionalProperties": false,
+  "description": "Deterministic anomaly finding produced by the rule engine (never by an LLM).",
+  "properties": {
+    "addresses": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Addresses",
+      "type": "array"
+    },
+    "params": {
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "integer"
+          }
+        ]
+      },
+      "title": "Params",
+      "type": "object"
+    },
+    "pattern": {
+      "enum": [
+        "smurfing",
+        "peel_chain",
+        "rapid_aggregation",
+        "pass_through"
+      ],
+      "title": "Pattern",
+      "type": "string"
+    },
+    "provisional": {
+      "title": "Provisional",
+      "type": "boolean"
+    },
+    "rule_version": {
+      "title": "Rule Version",
+      "type": "string"
+    },
+    "score_contribution": {
+      "title": "Score Contribution",
+      "type": "integer"
+    },
+    "tx_hashes": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Tx Hashes",
+      "type": "array"
+    }
+  },
+  "required": [
+    "pattern",
+    "tx_hashes",
+    "addresses",
+    "params",
+    "score_contribution",
+    "rule_version",
+    "provisional"
+  ],
+  "title": "Finding",
+  "type": "object"
+}

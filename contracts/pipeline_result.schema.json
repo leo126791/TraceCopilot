@@ -1,0 +1,799 @@
+{
+  "$defs": {
+    "BtcLeg": {
+      "additionalProperties": false,
+      "description": "A single Bitcoin transaction input or output leg (UTXO model).",
+      "properties": {
+        "address": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Address"
+        },
+        "index": {
+          "title": "Index",
+          "type": "integer"
+        },
+        "value_sat": {
+          "title": "Value Sat",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "index",
+        "address",
+        "value_sat"
+      ],
+      "title": "BtcLeg",
+      "type": "object"
+    },
+    "BtcTransaction": {
+      "additionalProperties": false,
+      "description": "A normalized Bitcoin UTXO transaction preserving multi-input/multi-output legs.",
+      "properties": {
+        "block_time": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Block Time"
+        },
+        "confirmed": {
+          "title": "Confirmed",
+          "type": "boolean"
+        },
+        "inputs": {
+          "items": {
+            "$ref": "#/$defs/BtcLeg"
+          },
+          "title": "Inputs",
+          "type": "array"
+        },
+        "kind": {
+          "const": "btc",
+          "default": "btc",
+          "title": "Kind",
+          "type": "string"
+        },
+        "outputs": {
+          "items": {
+            "$ref": "#/$defs/BtcLeg"
+          },
+          "title": "Outputs",
+          "type": "array"
+        },
+        "provenance": {
+          "$ref": "#/$defs/Provenance"
+        },
+        "tx_hash": {
+          "title": "Tx Hash",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tx_hash",
+        "confirmed",
+        "block_time",
+        "inputs",
+        "outputs",
+        "provenance"
+      ],
+      "title": "BtcTransaction",
+      "type": "object"
+    },
+    "CaseBundle": {
+      "additionalProperties": false,
+      "description": "Normalized investigation case input passed from ingest to downstream layers.",
+      "properties": {
+        "case_id": {
+          "title": "Case Id",
+          "type": "string"
+        },
+        "chain": {
+          "$ref": "#/$defs/Chain"
+        },
+        "coverage": {
+          "$ref": "#/$defs/Coverage"
+        },
+        "target_address": {
+          "title": "Target Address",
+          "type": "string"
+        },
+        "transactions": {
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "btc": "#/$defs/BtcTransaction",
+                "evm": "#/$defs/EvmTransfer"
+              },
+              "propertyName": "kind"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/EvmTransfer"
+              },
+              {
+                "$ref": "#/$defs/BtcTransaction"
+              }
+            ]
+          },
+          "title": "Transactions",
+          "type": "array"
+        }
+      },
+      "required": [
+        "case_id",
+        "chain",
+        "target_address",
+        "transactions",
+        "coverage"
+      ],
+      "title": "CaseBundle",
+      "type": "object"
+    },
+    "Chain": {
+      "description": "Supported MVP blockchains.",
+      "enum": [
+        "ethereum",
+        "bitcoin"
+      ],
+      "title": "Chain",
+      "type": "string"
+    },
+    "Coverage": {
+      "additionalProperties": false,
+      "description": "Explicit scope and completeness record for fetched transaction data.",
+      "properties": {
+        "complete": {
+          "title": "Complete",
+          "type": "boolean"
+        },
+        "newest": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Newest"
+        },
+        "notes": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Notes",
+          "type": "array"
+        },
+        "oldest": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Oldest"
+        },
+        "requested": {
+          "title": "Requested",
+          "type": "integer"
+        },
+        "returned": {
+          "title": "Returned",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "requested",
+        "returned",
+        "complete",
+        "oldest",
+        "newest",
+        "notes"
+      ],
+      "title": "Coverage",
+      "type": "object"
+    },
+    "EvidenceCheck": {
+      "additionalProperties": false,
+      "description": "Deterministic verification outcome for one ``EvidenceRef``.",
+      "properties": {
+        "evidence": {
+          "$ref": "#/$defs/EvidenceRef"
+        },
+        "reasons": {
+          "items": {
+            "enum": [
+              "tx_hash_not_in_data",
+              "transfer_not_found",
+              "address_mismatch",
+              "amount_mismatch",
+              "time_mismatch",
+              "out_of_scope",
+              "unreferenced_tx_hash_in_text"
+            ],
+            "type": "string"
+          },
+          "title": "Reasons",
+          "type": "array"
+        },
+        "verdict": {
+          "enum": [
+            "verified",
+            "unsupported",
+            "out_of_scope"
+          ],
+          "title": "Verdict",
+          "type": "string"
+        }
+      },
+      "required": [
+        "evidence",
+        "verdict"
+      ],
+      "title": "EvidenceCheck",
+      "type": "object"
+    },
+    "EvidenceRef": {
+      "additionalProperties": false,
+      "description": "A single on-chain transaction reference cited by an LLM explanation.",
+      "properties": {
+        "amount": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Amount"
+        },
+        "asset_symbol": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Asset Symbol"
+        },
+        "from_addr": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "From Addr"
+        },
+        "log_index": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Log Index"
+        },
+        "time_utc": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Time Utc"
+        },
+        "to_addr": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "To Addr"
+        },
+        "tx_hash": {
+          "title": "Tx Hash",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tx_hash"
+      ],
+      "title": "EvidenceRef",
+      "type": "object"
+    },
+    "EvmTransfer": {
+      "additionalProperties": false,
+      "description": "A normalized Ethereum value transfer (native ETH or ERC-20 token log).",
+      "properties": {
+        "amount": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "title": "Amount"
+        },
+        "amount_raw": {
+          "title": "Amount Raw",
+          "type": "string"
+        },
+        "asset_contract": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Asset Contract"
+        },
+        "asset_symbol": {
+          "title": "Asset Symbol",
+          "type": "string"
+        },
+        "block_time": {
+          "format": "date-time",
+          "title": "Block Time",
+          "type": "string"
+        },
+        "decimals": {
+          "title": "Decimals",
+          "type": "integer"
+        },
+        "from_addr": {
+          "title": "From Addr",
+          "type": "string"
+        },
+        "kind": {
+          "const": "evm",
+          "default": "evm",
+          "title": "Kind",
+          "type": "string"
+        },
+        "log_index": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Log Index"
+        },
+        "provenance": {
+          "$ref": "#/$defs/Provenance"
+        },
+        "to_addr": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "To Addr"
+        },
+        "tx_hash": {
+          "title": "Tx Hash",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tx_hash",
+        "log_index",
+        "block_time",
+        "from_addr",
+        "to_addr",
+        "asset_symbol",
+        "asset_contract",
+        "decimals",
+        "amount_raw",
+        "amount",
+        "provenance"
+      ],
+      "title": "EvmTransfer",
+      "type": "object"
+    },
+    "Finding": {
+      "additionalProperties": false,
+      "description": "Deterministic anomaly finding produced by the rule engine (never by an LLM).",
+      "properties": {
+        "addresses": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Addresses",
+          "type": "array"
+        },
+        "params": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              }
+            ]
+          },
+          "title": "Params",
+          "type": "object"
+        },
+        "pattern": {
+          "enum": [
+            "smurfing",
+            "peel_chain",
+            "rapid_aggregation",
+            "pass_through"
+          ],
+          "title": "Pattern",
+          "type": "string"
+        },
+        "provisional": {
+          "title": "Provisional",
+          "type": "boolean"
+        },
+        "rule_version": {
+          "title": "Rule Version",
+          "type": "string"
+        },
+        "score_contribution": {
+          "title": "Score Contribution",
+          "type": "integer"
+        },
+        "tx_hashes": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Tx Hashes",
+          "type": "array"
+        }
+      },
+      "required": [
+        "pattern",
+        "tx_hashes",
+        "addresses",
+        "params",
+        "score_contribution",
+        "rule_version",
+        "provisional"
+      ],
+      "title": "Finding",
+      "type": "object"
+    },
+    "GroundingReport": {
+      "additionalProperties": false,
+      "description": "Full deterministic grounding report for an ``LLMExplanation``.",
+      "properties": {
+        "all_verified": {
+          "title": "All Verified",
+          "type": "boolean"
+        },
+        "case_id": {
+          "title": "Case Id",
+          "type": "string"
+        },
+        "red_flag_results": {
+          "items": {
+            "$ref": "#/$defs/RedFlagGrounding"
+          },
+          "title": "Red Flag Results",
+          "type": "array"
+        },
+        "review_items": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Review Items",
+          "type": "array"
+        },
+        "summary_unreferenced_hashes": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Summary Unreferenced Hashes",
+          "type": "array"
+        },
+        "summary_verdict": {
+          "enum": [
+            "verified",
+            "unsupported",
+            "out_of_scope"
+          ],
+          "title": "Summary Verdict",
+          "type": "string"
+        }
+      },
+      "required": [
+        "case_id",
+        "summary_verdict",
+        "red_flag_results",
+        "all_verified"
+      ],
+      "title": "GroundingReport",
+      "type": "object"
+    },
+    "LLMExplanation": {
+      "additionalProperties": false,
+      "description": "Structured LLM output awaiting deterministic grounding verification.",
+      "properties": {
+        "case_summary_zh": {
+          "title": "Case Summary Zh",
+          "type": "string"
+        },
+        "red_flags": {
+          "items": {
+            "$ref": "#/$defs/RedFlag"
+          },
+          "title": "Red Flags",
+          "type": "array"
+        }
+      },
+      "required": [
+        "case_summary_zh",
+        "red_flags"
+      ],
+      "title": "LLMExplanation",
+      "type": "object"
+    },
+    "Provenance": {
+      "additionalProperties": false,
+      "description": "Audit metadata describing where and when a record was fetched.",
+      "properties": {
+        "fetched_at": {
+          "format": "date-time",
+          "title": "Fetched At",
+          "type": "string"
+        },
+        "raw_ref": {
+          "title": "Raw Ref",
+          "type": "string"
+        },
+        "source_api": {
+          "title": "Source Api",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source_api",
+        "fetched_at",
+        "raw_ref"
+      ],
+      "title": "Provenance",
+      "type": "object"
+    },
+    "RedFlag": {
+      "additionalProperties": false,
+      "description": "A structured suspicious-pattern explanation produced by the LLM.",
+      "properties": {
+        "evidence": {
+          "items": {
+            "$ref": "#/$defs/EvidenceRef"
+          },
+          "minItems": 1,
+          "title": "Evidence",
+          "type": "array"
+        },
+        "explanation_zh": {
+          "title": "Explanation Zh",
+          "type": "string"
+        },
+        "pattern": {
+          "enum": [
+            "smurfing",
+            "peel_chain",
+            "rapid_aggregation",
+            "pass_through"
+          ],
+          "title": "Pattern",
+          "type": "string"
+        }
+      },
+      "required": [
+        "pattern",
+        "explanation_zh",
+        "evidence"
+      ],
+      "title": "RedFlag",
+      "type": "object"
+    },
+    "RedFlagGrounding": {
+      "additionalProperties": false,
+      "description": "Deterministic verification outcome for one ``RedFlag``.",
+      "properties": {
+        "evidence_checks": {
+          "items": {
+            "$ref": "#/$defs/EvidenceCheck"
+          },
+          "title": "Evidence Checks",
+          "type": "array"
+        },
+        "needs_human_review": {
+          "title": "Needs Human Review",
+          "type": "boolean"
+        },
+        "pattern": {
+          "enum": [
+            "smurfing",
+            "peel_chain",
+            "rapid_aggregation",
+            "pass_through"
+          ],
+          "title": "Pattern",
+          "type": "string"
+        },
+        "red_flag_index": {
+          "title": "Red Flag Index",
+          "type": "integer"
+        },
+        "unreferenced_hashes": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Unreferenced Hashes",
+          "type": "array"
+        },
+        "verdict": {
+          "enum": [
+            "verified",
+            "unsupported",
+            "out_of_scope"
+          ],
+          "title": "Verdict",
+          "type": "string"
+        }
+      },
+      "required": [
+        "red_flag_index",
+        "pattern",
+        "verdict",
+        "needs_human_review",
+        "evidence_checks"
+      ],
+      "title": "RedFlagGrounding",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "End-to-end pipeline output rendered by the UI without guessing internal state.",
+  "properties": {
+    "bundle": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CaseBundle"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "explanation": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LLMExplanation"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "findings": {
+      "items": {
+        "$ref": "#/$defs/Finding"
+      },
+      "title": "Findings",
+      "type": "array"
+    },
+    "graph_html_path": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Graph Html Path"
+    },
+    "grounding": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/GroundingReport"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "report_pdf_path": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Report Pdf Path"
+    },
+    "risk_score": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Risk Score"
+    },
+    "status": {
+      "enum": [
+        "ok",
+        "degraded",
+        "failed"
+      ],
+      "title": "Status",
+      "type": "string"
+    },
+    "warnings": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Warnings",
+      "type": "array"
+    }
+  },
+  "required": [
+    "status"
+  ],
+  "title": "PipelineResult",
+  "type": "object"
+}
