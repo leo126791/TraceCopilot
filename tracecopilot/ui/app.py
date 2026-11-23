@@ -1,0 +1,201 @@
+"""Streamlit presentation layer for TraceCopilot.
+
+Presentation-only entrypoint (``make run``):
+- Contains zero business logic and never makes direct HTTP or LLM SDK calls.
+- Never injects raw HTML via markdown; embeds PyVis via ``streamlit.components.v1.html``.
+- Renders solely from ``PipelineResult`` with strict grounding gating.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pandas as pd
+import streamlit as st
+import streamlit.components.v1 as components
+
+from tracecopilot.config import AppConfig, ConfigError, load_config
+from tracecopilot.domain import Chain, PipelineResult
+from tracecopilot.pipeline import list_saved_cases, load_case_result, run_investigation
+from tracecopilot.report import FIXED_FOOTER_DISCLAIMER
+from tracecopilot.ui.viewmodels import (
+    build_findings_rows,
+    build_llm_display_sections,
+    build_transactions_rows,
+    format_coverage_summary,
+)
+
+_CHAIN_OPTIONS: dict[str, Chain] = {
+    "Ethereum": Chain.ETHEREUM,
+    "Bitcoin": Chain.BITCOIN,
+}
+
+
+def _render_result(result: PipelineResult) -> None:
+    if result.status == "failed":
+        st.error("本次查詢無法完成，請檢視下列錯誤說明：")
+        for warn in result.warnings:
+            st.warning(warn)
+        return
+
+    if result.status == "degraded":
+        st.warning("本次分析處於降級狀態（部分項目受限或待人工複核），詳見下方提示。")
+    for warn in result.warnings:
+        st.info(warn)
+
+    bundle = result.bundle
+    if bundle is None:
+        st.warning("未取得案件交易資料。")
+        return
+
+    cov = format_coverage_summary(bundle)
+    col1, col2, col3, col4 = st.columns(4)
+    col1.metric("規則引擎風險分數", f"{result.risk_score or 0} / 100")
+    col2.metric("觸發異常態樣數", len(result.findings))
+    col3.metric("納入交易筆數", f"{cov.returned} / {cov.requested}")
+    col4.metric("資料完整度", "完整" if cov.complete else "部分／截斷")
+
+    if not cov.complete:
+        st.warning(f"資料涵蓋範圍未完整（complete=False）｜時間區間：{cov.time_range_taipei}")
+    else:
+        st.caption(f"資料涵蓋時間區間：{cov.time_range_taipei}")
+    for note in cov.notes:
+        st.caption(f"涵蓋備註：{note}")
+
+    tab_findings, tab_graph, tab_txs, tab_pdf = st.tabs(
+        ["異常態樣與輔助說明", "資金流向圖譜", "交易佐證明細", "STR 初審草稿 PDF"]
+    )
+
+    with tab_findings:
+        st.subheader("規則引擎偵測結果（確定性計算）")
+        finding_rows = build_findings_rows(result.findings)
+        if finding_rows:
+            st.dataframe(pd.DataFrame(finding_rows), use_container_width=True, hide_index=True)
+        else:
+            st.info("依目前設定之確定性規則，本查詢範圍內未觸發異常態樣。")
+
+        st.subheader("LLM 輔助解釋（經確定性證據核對閘門）")
+        llm_view = build_llm_display_sections(result)
+        st.caption(llm_view.status_text)
+
+        if llm_view.verified_summary:
+            st.success(f"[已核對摘要] {llm_view.verified_summary}")
+        elif result.explanation is not None and result.grounding is not None:
+            st.warning("案件摘要未通過確定性證據核對，不顯示為已核對敘述（待人工複核）。")
+
+        for vf in llm_view.verified_flags:
+            st.success(f"[已核對｜{vf.pattern}] {vf.explanation_zh}")
+            st.caption(f"佐證 TxHash：{', '.join(vf.tx_hashes)}")
+
+        for uf in llm_view.unverified_flags:
+            st.warning(
+                f"[待人工複核] 紅旗 #{uf.index}（{uf.pattern}）— 判定：{uf.verdict}；"
+                f"原因：{uf.reasons_text}"
+            )
+
+        if llm_view.review_items:
+            st.subheader("待確認事項（供專責人員複核）")
+            for item in llm_view.review_items:
+                st.write(f"- {item}")
+
+    with tab_graph:
+        st.subheader("資金流向圖譜")
+        if bundle.chain == Chain.BITCOIN:
+            st.info(
+                "比特幣（UTXO）圖譜採交易中繼節點二分圖（utxo_tx_hub），虛線均為「UTXO 關聯邊（推導檢視）」，"
+                "保留多輸入／多輸出結構，非一對一直接付款配對。"
+            )
+        if result.graph_html_path and Path(result.graph_html_path).is_file():
+            graph_html = Path(result.graph_html_path).read_text(encoding="utf-8")
+            components.html(graph_html, height=660, scrolling=True)
+        else:
+            st.warning("資金流向圖譜不可用，其餘檢測結果仍可正常檢視。")
+
+    with tab_txs:
+        st.subheader("正規化交易佐證明細（UTC+8）")
+        tx_rows = build_transactions_rows(bundle)
+        if tx_rows:
+            st.dataframe(pd.DataFrame(tx_rows), use_container_width=True, hide_index=True)
+        else:
+            st.info("本查詢範圍內無交易紀錄。")
+
+    with tab_pdf:
+        st.subheader("STR 初審草稿 PDF（供人工複核下載）")
+        st.caption("本系統不自動核定、不自動送件，僅產出欄位對照之初審草稿供專責人員複核。")
+        if result.report_pdf_path and Path(result.report_pdf_path).is_file():
+            pdf_bytes = Path(result.report_pdf_path).read_bytes()
+            st.download_button(
+                label="下載 STR 初審草稿 PDF",
+                data=pdf_bytes,
+                file_name=Path(result.report_pdf_path).name,
+                mime="application/pdf",
+            )
+        else:
+            st.warning("PDF 初審草稿不可用，請確認系統是否已安裝 WeasyPrint 所需 Pango 函式庫。")
+
+    st.divider()
+    if bundle.chain == Chain.ETHEREUM:
+        st.caption("資料來源標示：Powered by Etherscan")
+    st.caption(FIXED_FOOTER_DISCLAIMER)
+
+
+def _render_sidebar(cfg: AppConfig) -> None:
+    with st.sidebar:
+        st.header("查詢參數")
+        chain_label = st.selectbox("區塊鏈別（MVP）", list(_CHAIN_OPTIONS.keys()))
+        address = st.text_input("目標鏈上地址", placeholder="0x... 或 bc1q... / 1... / 3...")
+        limit = st.slider("擷取最近交易筆數上限", min_value=20, max_value=50, value=50)
+
+        if st.button("執行鏈上金流分析", type="primary"):
+            if not address.strip():
+                st.error("請輸入有效的以太坊或比特幣地址。")
+            else:
+                with st.spinner("正在擷取交易並執行規則偵測與證據核對..."):
+                    st.session_state["pipeline_result"] = run_investigation(
+                        _CHAIN_OPTIONS[chain_label],
+                        address.strip(),
+                        cfg,
+                        limit=limit,
+                    )
+
+        st.divider()
+        st.subheader("本機已保存案件（data/cases/）")
+        saved_paths = list_saved_cases(cfg.data_dir)
+        if saved_paths:
+            path_by_name = {p.name: p for p in saved_paths}
+            selected_name = st.selectbox("選擇本機案件 JSON", list(path_by_name.keys()))
+            if st.button("載入本機案件"):
+                st.session_state["pipeline_result"] = load_case_result(path_by_name[selected_name])
+        else:
+            st.caption("尚無已保存之本機案件紀錄。")
+
+        st.divider()
+        st.caption(f"LLM 模式：{cfg.llm.provider}")
+        st.caption(FIXED_FOOTER_DISCLAIMER)
+
+
+def main() -> None:
+    """Streamlit application entrypoint."""
+    st.set_page_config(page_title="TraceCopilot 鏈上可疑金流輔助複核系統", layout="wide")
+    st.title("TraceCopilot 鏈上可疑金流輔助複核系統")
+    st.caption("規則偵測 × 證據核對（Grounding）× 資金圖譜 × STR 初審草稿（輔助專責人員複核）")
+
+    try:
+        cfg = load_config()
+    except ConfigError as exc:
+        st.error(f"系統設定錯誤，請檢查環境變數與 config/*.toml：{exc}")
+        st.caption(FIXED_FOOTER_DISCLAIMER)
+        return
+
+    _render_sidebar(cfg)
+
+    current_result = st.session_state.get("pipeline_result")
+    if isinstance(current_result, PipelineResult):
+        _render_result(current_result)
+    else:
+        st.info("請於左側輸入 Ethereum 或 Bitcoin 地址執行分析，或載入本機已保存案件。")
+        st.caption(FIXED_FOOTER_DISCLAIMER)
+
+
+if __name__ == "__main__":
+    main()

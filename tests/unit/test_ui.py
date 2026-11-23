@@ -1,0 +1,467 @@
+"""Unit tests for tracecopilot.ui view-models and Streamlit app presentation layer."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from decimal import Decimal
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from tracecopilot.config import AppConfig, ConfigError, DataSourceConfig, LLMConfig, RuleConfig
+from tracecopilot.domain import (
+    BtcLeg,
+    BtcTransaction,
+    CaseBundle,
+    Chain,
+    Coverage,
+    EvidenceCheck,
+    EvidenceRef,
+    EvmTransfer,
+    Finding,
+    GroundingReport,
+    LLMExplanation,
+    PipelineResult,
+    Provenance,
+    RedFlag,
+    RedFlagGrounding,
+)
+from tracecopilot.pipeline import save_case_result
+from tracecopilot.report import FIXED_FOOTER_DISCLAIMER
+from tracecopilot.ui import (
+    app as ui_app,
+)
+from tracecopilot.ui import (
+    build_findings_rows,
+    build_llm_display_sections,
+    build_transactions_rows,
+    format_coverage_summary,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+UI_DIR = REPO_ROOT / "tracecopilot" / "ui"
+
+T0 = datetime(2026, 11, 14, 12, 0, 0, tzinfo=UTC)
+TARGET_ETH = "0x" + "1" * 40
+PEER_ETH = "0x" + "2" * 40
+TX_1 = "0x" + "a" * 64
+TX_FAKE = "0x" + "f" * 64
+BTC_TARGET = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4"
+
+
+def _prov(api: str = "etherscan_v2:tokentx") -> Provenance:
+    return Provenance(source_api=api, fetched_at=T0, raw_ref="sha256:ui-fixture")
+
+
+def _sample_evm_result(
+    *,
+    complete: bool = True,
+    with_grounding: bool = True,
+    graph_path: Path | None = None,
+    pdf_path: Path | None = None,
+) -> PipelineResult:
+    bundle = CaseBundle(
+        case_id="case-ui-eth-001",
+        chain=Chain.ETHEREUM,
+        target_address=TARGET_ETH,
+        transactions=[
+            EvmTransfer(
+                tx_hash=TX_1,
+                log_index=0,
+                block_time=T0,
+                from_addr=TARGET_ETH,
+                to_addr=PEER_ETH,
+                asset_symbol="USDT",
+                asset_contract="0xdac17f958d2ee523a2206206994597c13d831ec7",
+                decimals=6,
+                amount_raw="2500000",
+                amount=Decimal("2.5"),
+                provenance=_prov(),
+            )
+        ],
+        coverage=Coverage(
+            requested=50,
+            returned=1,
+            complete=complete,
+            oldest=T0,
+            newest=T0,
+            notes=["truncated at limit"] if not complete else [],
+        ),
+    )
+    finding = Finding(
+        pattern="smurfing",
+        tx_hashes=[TX_1],
+        addresses=[TARGET_ETH, PEER_ETH],
+        params={"tx_count": 4, "total_amount": "100"},
+        score_contribution=30,
+        rule_version="0.1.0",
+        provisional=True,
+    )
+    ev_ok = EvidenceRef(tx_hash=TX_1, log_index=0, amount="2.5")
+    ev_bad = EvidenceRef(tx_hash=TX_FAKE, amount="999")
+    explanation = LLMExplanation(
+        case_summary_zh="未通過核對摘要_MUST_NOT_SHOW",
+        red_flags=[
+            RedFlag(pattern="smurfing", explanation_zh="已核對紅旗說明", evidence=[ev_ok]),
+            RedFlag(
+                pattern="peel_chain",
+                explanation_zh="未核對紅旗_MUST_NOT_SHOW",
+                evidence=[ev_bad],
+            ),
+        ],
+    )
+    grounding = (
+        GroundingReport(
+            case_id="case-ui-eth-001",
+            summary_verdict="unsupported",
+            summary_unreferenced_hashes=[TX_FAKE],
+            red_flag_results=[
+                RedFlagGrounding(
+                    red_flag_index=0,
+                    pattern="smurfing",
+                    verdict="verified",
+                    needs_human_review=False,
+                    evidence_checks=[EvidenceCheck(evidence=ev_ok, verdict="verified")],
+                ),
+                RedFlagGrounding(
+                    red_flag_index=1,
+                    pattern="peel_chain",
+                    verdict="unsupported",
+                    needs_human_review=True,
+                    evidence_checks=[
+                        EvidenceCheck(
+                            evidence=ev_bad,
+                            verdict="unsupported",
+                            reasons=["tx_hash_not_in_data"],
+                        )
+                    ],
+                ),
+            ],
+            all_verified=False,
+            review_items=[f"紅旗 #2 未通過證據核對：{TX_FAKE}"],
+        )
+        if with_grounding
+        else None
+    )
+    return PipelineResult(
+        status="degraded",
+        warnings=["部分紅旗未通過證據核對，請人工複核。"],
+        bundle=bundle,
+        findings=[finding],
+        risk_score=30,
+        explanation=explanation,
+        grounding=grounding,
+        graph_html_path=str(graph_path) if graph_path is not None else None,
+        report_pdf_path=str(pdf_path) if pdf_path is not None else None,
+    )
+
+
+class _DummyContext:
+    def __enter__(self) -> _DummyContext:
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        return None
+
+
+class _FakeColumn:
+    def __init__(self, metrics: list[tuple[str, Any]]) -> None:
+        self._metrics = metrics
+
+    def metric(self, label: str, value: Any) -> None:
+        self._metrics.append((label, value))
+
+
+class _FakeStreamlit:
+    """Offline recording double for Streamlit UI calls (zero sockets, zero network)."""
+
+    def __init__(
+        self,
+        *,
+        chain_choice: str = "Ethereum",
+        address_input: str = "",
+        clicked_buttons: set[str] | None = None,
+        selected_saved_file: str | None = None,
+    ) -> None:
+        self.session_state: dict[str, Any] = {}
+        self.sidebar = self
+        self._chain_choice = chain_choice
+        self._address_input = address_input
+        self._clicked = clicked_buttons or set()
+        self._selected_saved = selected_saved_file
+
+        self.texts: list[str] = []
+        self.errors: list[str] = []
+        self.warnings: list[str] = []
+        self.infos: list[str] = []
+        self.successes: list[str] = []
+        self.captions: list[str] = []
+        self.metrics: list[tuple[str, Any]] = []
+        self.selectboxes: list[tuple[str, list[str]]] = []
+        self.downloads: list[tuple[str, bytes, str]] = []
+        self.dataframes: list[Any] = []
+
+    def __enter__(self) -> _FakeStreamlit:
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        return None
+
+    def set_page_config(self, **_kwargs: Any) -> None:
+        return None
+
+    def title(self, text: str) -> None:
+        self.texts.append(text)
+
+    def header(self, text: str) -> None:
+        self.texts.append(text)
+
+    def subheader(self, text: str) -> None:
+        self.texts.append(text)
+
+    def write(self, text: Any) -> None:
+        self.texts.append(str(text))
+
+    def caption(self, text: str) -> None:
+        self.captions.append(text)
+        self.texts.append(text)
+
+    def error(self, text: str) -> None:
+        self.errors.append(text)
+        self.texts.append(text)
+
+    def warning(self, text: str) -> None:
+        self.warnings.append(text)
+        self.texts.append(text)
+
+    def info(self, text: str) -> None:
+        self.infos.append(text)
+        self.texts.append(text)
+
+    def success(self, text: str) -> None:
+        self.successes.append(text)
+        self.texts.append(text)
+
+    def divider(self) -> None:
+        return None
+
+    def spinner(self, _text: str) -> _DummyContext:
+        return _DummyContext()
+
+    def columns(self, count: int) -> list[_FakeColumn]:
+        return [_FakeColumn(self.metrics) for _ in range(count)]
+
+    def tabs(self, labels: list[str]) -> list[_DummyContext]:
+        return [_DummyContext() for _ in labels]
+
+    def selectbox(self, label: str, options: list[str]) -> str:
+        self.selectboxes.append((label, list(options)))
+        if "區塊鏈" in label:
+            return self._chain_choice
+        if self._selected_saved and self._selected_saved in options:
+            return self._selected_saved
+        return options[0]
+
+    def text_input(self, _label: str, **_kwargs: Any) -> str:
+        return self._address_input
+
+    def slider(self, _label: str, **_kwargs: Any) -> int:
+        return int(_kwargs.get("value", 50))
+
+    def button(self, label: str, **_kwargs: Any) -> bool:
+        return label in self._clicked
+
+    def dataframe(self, data: Any, **_kwargs: Any) -> None:
+        self.dataframes.append(data)
+
+    def download_button(self, *, label: str, data: bytes, file_name: str, **_kwargs: Any) -> bool:
+        self.downloads.append((label, data, file_name))
+        return False
+
+
+def test_ui_source_forbids_unsafe_allow_html_and_accusatory_terms() -> None:
+    for py_file in UI_DIR.glob("*.py"):
+        source = py_file.read_text(encoding="utf-8")
+        assert "unsafe_allow_html" not in source, f"{py_file.name} must never use unsafe_allow_html"
+        for forbidden in ("洗錢者", "犯罪者", "確認洗錢"):
+            assert forbidden not in source
+
+
+def test_viewmodels_strict_grounding_gate_and_btc_utc8_formatting() -> None:
+    # 1. Mixed verified + unverified grounding
+    mixed = _sample_evm_result(complete=False, with_grounding=True)
+    llm_view = build_llm_display_sections(mixed)
+    assert llm_view.verified_summary is None
+    assert len(llm_view.verified_flags) == 1
+    assert llm_view.verified_flags[0].explanation_zh == "已核對紅旗說明"
+    assert len(llm_view.unverified_flags) == 1
+    assert "MUST_NOT_SHOW" not in llm_view.unverified_flags[0].reasons_text
+    assert llm_view.review_items
+
+    # 2. Ungrounded LLM explanation (grounding=None) -> NEVER display any LLM text!
+    ungrounded = _sample_evm_result(with_grounding=False)
+    ungrounded_view = build_llm_display_sections(ungrounded)
+    assert ungrounded_view.verified_summary is None
+    assert ungrounded_view.verified_flags == ()
+    assert "尚未通過證據核對" in ungrounded_view.status_text
+
+    # 3. Rule-only mode (explanation=None)
+    rule_only = PipelineResult(status="ok", warnings=[], findings=[], risk_score=0)
+    rule_only_view = build_llm_display_sections(rule_only)
+    assert "未使用 LLM 解釋" in rule_only_view.status_text
+    assert rule_only_view.verified_flags == ()
+
+    # 4. Findings, EVM transactions (UTC+8), and Coverage summary
+    assert mixed.bundle is not None
+    finding_rows = build_findings_rows(mixed.findings)
+    assert len(finding_rows) == 1
+    assert finding_rows[0]["態樣"] == "smurfing"
+    assert finding_rows[0]["暫定閾值"] == "是（PROVISIONAL）"
+
+    tx_rows = build_transactions_rows(mixed.bundle)
+    assert len(tx_rows) == 1
+    assert tx_rows[0]["時間（UTC+8）"] == "2026-11-14 20:00:00 UTC+8"
+    assert tx_rows[0]["金額"] == "2.5 USDT"
+
+    cov = format_coverage_summary(mixed.bundle)
+    assert cov.complete is False
+    assert "2026-11-14 20:00:00 UTC+8" in cov.time_range_taipei
+    assert cov.notes == ("truncated at limit",)
+
+    # 5. BTC UTXO transaction row formatting (unconfirmed + multi-leg)
+    btc_bundle = CaseBundle(
+        case_id="case-ui-btc",
+        chain=Chain.BITCOIN,
+        target_address=BTC_TARGET,
+        transactions=[
+            BtcTransaction(
+                tx_hash="b" * 64,
+                confirmed=False,
+                block_time=None,
+                inputs=[BtcLeg(index=0, address=BTC_TARGET, value_sat=100_000)],
+                outputs=[BtcLeg(index=0, address=None, value_sat=99_000)],
+                provenance=_prov("blockstream_esplora:address_txs"),
+            )
+        ],
+        coverage=Coverage(
+            requested=25, returned=1, complete=True, oldest=None, newest=None, notes=[]
+        ),
+    )
+    btc_rows = build_transactions_rows(btc_bundle)
+    assert len(btc_rows) == 1
+    assert btc_rows[0]["時間（UTC+8）"] == "未確認（無區塊時間）"
+    assert "99000 sat" in btc_rows[0]["金額"]
+
+
+def test_app_main_loads_saved_case_embeds_pyvis_and_offers_pdf_download(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    graph_file = tmp_path / "graphs" / "case-ui-eth-001.html"
+    graph_file.parent.mkdir(parents=True, exist_ok=True)
+    graph_file.write_text("<html><body><div>pyvis-graph</div></body></html>", encoding="utf-8")
+
+    pdf_file = tmp_path / "reports" / "case-ui-eth-001.pdf"
+    pdf_file.parent.mkdir(parents=True, exist_ok=True)
+    pdf_file.write_bytes(b"%PDF-1.7 stub")
+
+    saved_res = _sample_evm_result(complete=False, graph_path=graph_file, pdf_path=pdf_file)
+    save_case_result(saved_res, tmp_path)
+
+    cfg = AppConfig(
+        data_sources=DataSourceConfig(),
+        llm=LLMConfig(provider="none"),
+        rules=RuleConfig(),
+        data_dir=tmp_path,
+    )
+    fake_st = _FakeStreamlit(
+        clicked_buttons={"載入本機案件"},
+        selected_saved_file="case-ui-eth-001.json",
+    )
+    embedded_html: list[str] = []
+    fake_components = SimpleNamespace(
+        html=lambda content, **_kw: embedded_html.append(str(content)),
+    )
+
+    monkeypatch.setattr(ui_app, "st", fake_st)
+    monkeypatch.setattr(ui_app, "components", fake_components)
+    monkeypatch.setattr(ui_app, "load_config", lambda: cfg)
+
+    ui_app.main()
+
+    # Chain selector only exposes MVP chains (Ethereum, Bitcoin — never Tron).
+    assert fake_st.selectboxes[0][1] == ["Ethereum", "Bitcoin"]
+    all_output = "\n".join(fake_st.texts)
+    assert "已核對紅旗說明" in all_output
+    assert "MUST_NOT_SHOW" not in all_output
+    assert "Powered by Etherscan" in all_output
+    assert FIXED_FOOTER_DISCLAIMER in all_output
+    assert len(embedded_html) == 1
+    assert "pyvis-graph" in embedded_html[0]
+    assert len(fake_st.downloads) == 1
+    assert fake_st.downloads[0][1].startswith(b"%PDF-1.7")
+
+
+def test_app_handles_config_error_failed_result_and_btc_legend(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 1. ConfigError screen
+    fake_st_err = _FakeStreamlit()
+    monkeypatch.setattr(ui_app, "st", fake_st_err)
+    monkeypatch.setattr(
+        ui_app, "load_config", lambda: (_ for _ in ()).throw(ConfigError("bad config"))
+    )
+    ui_app.main()
+    assert any("系統設定錯誤" in msg for msg in fake_st_err.errors)
+    assert any(FIXED_FOOTER_DISCLAIMER in msg for msg in fake_st_err.captions)
+
+    # 2. Failed PipelineResult + empty address validation + BTC legend
+    cfg = AppConfig(
+        data_sources=DataSourceConfig(),
+        llm=LLMConfig(provider="none"),
+        rules=RuleConfig(),
+        data_dir=tmp_path,
+    )
+    fake_st_run = _FakeStreamlit(
+        chain_choice="Bitcoin",
+        address_input="   ",
+        clicked_buttons={"執行鏈上金流分析"},
+    )
+    monkeypatch.setattr(ui_app, "st", fake_st_run)
+    monkeypatch.setattr(ui_app, "load_config", lambda: cfg)
+    ui_app.main()
+    assert any("請輸入有效" in msg for msg in fake_st_run.errors)
+
+    # Failed pipeline result display
+    fake_st_failed = _FakeStreamlit()
+    monkeypatch.setattr(ui_app, "st", fake_st_failed)
+    ui_app._render_result(PipelineResult(status="failed", warnings=["API 不可用"]))
+    assert any("無法完成" in msg for msg in fake_st_failed.errors)
+    assert any("API 不可用" in msg for msg in fake_st_failed.warnings)
+
+    # BTC result shows utxo_tx_hub legend and handles missing graph/pdf cleanly
+    btc_res = PipelineResult(
+        status="ok",
+        warnings=[],
+        bundle=CaseBundle(
+            case_id="case-ui-btc-ok",
+            chain=Chain.BITCOIN,
+            target_address=BTC_TARGET,
+            transactions=[],
+            coverage=Coverage(
+                requested=25, returned=0, complete=True, oldest=None, newest=None, notes=[]
+            ),
+        ),
+        findings=[],
+        risk_score=0,
+    )
+    fake_st_btc = _FakeStreamlit()
+    monkeypatch.setattr(ui_app, "st", fake_st_btc)
+    ui_app._render_result(btc_res)
+    btc_output = "\n".join(fake_st_btc.texts)
+    assert "utxo_tx_hub" in btc_output
+    assert "Powered by Etherscan" not in btc_output
+    assert FIXED_FOOTER_DISCLAIMER in btc_output
