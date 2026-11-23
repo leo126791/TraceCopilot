@@ -23,6 +23,7 @@ from tracecopilot.ui.viewmodels import (
     NodeDetailView,
     build_address_summary_rows,
     build_findings_rows,
+    build_graph_legend_items,
     build_llm_display_sections,
     build_node_details_map,
     build_transactions_rows,
@@ -97,6 +98,21 @@ def _open_address_detail_dialog(detail: NodeDetailView, chain: Chain) -> None:
     _dialog()
 
 
+def _record_previous_target(next_result: PipelineResult) -> None:
+    """Append the outgoing target address to ``investigated_history`` when hopping cases."""
+    prev = st.session_state.get("pipeline_result")
+    if not isinstance(prev, PipelineResult) or prev.bundle is None:
+        return
+    prev_addr = prev.bundle.target_address
+    next_addr = next_result.bundle.target_address if next_result.bundle is not None else ""
+    if not prev_addr or prev_addr.lower() == next_addr.lower():
+        return
+    history = list(st.session_state.get("investigated_history", []))
+    if prev_addr.lower() not in {h.lower() for h in history}:
+        history.append(prev_addr)
+    st.session_state["investigated_history"] = history
+
+
 def _execute_investigation(
     *,
     base_cfg: AppConfig,
@@ -127,12 +143,14 @@ def _execute_investigation(
         return
 
     with st.spinner("正在擷取交易並執行規則偵測與證據核對..."):
-        st.session_state["pipeline_result"] = run_investigation(
+        new_result = run_investigation(
             selected_chain,
             address.strip(),
             runtime_cfg,
             limit=limit,
         )
+        _record_previous_target(new_result)
+        st.session_state["pipeline_result"] = new_result
 
 
 def _render_result(result: PipelineResult) -> None:
@@ -204,6 +222,15 @@ def _render_result(result: PipelineResult) -> None:
 
     with tab_graph:
         st.subheader("資金流向圖譜")
+        legend_text = " ｜ ".join(label for _c, label in build_graph_legend_items(bundle.chain))
+        st.caption(f"顏色涵義：{legend_text}")
+        history_addrs = [
+            addr
+            for addr in st.session_state.get("investigated_history", [])
+            if isinstance(addr, str) and addr.lower() != bundle.target_address.lower()
+        ]
+        if history_addrs:
+            st.caption(f"原先查詢地址（琥珀金標示）：{' → '.join(history_addrs)}")
         st.caption(
             "點擊圖譜中任一節點，或點擊下方「關聯地址清單」任一列，即可跳出詳細資料視窗並選擇「調查此地址」。"
         )
@@ -212,10 +239,18 @@ def _render_result(result: PipelineResult) -> None:
                 "比特幣（UTXO）圖譜採交易中繼節點二分圖（utxo_tx_hub），虛線均為「UTXO 關聯邊（推導檢視）」，"
                 "保留多輸入／多輸出結構，非一對一直接付款配對。"
             )
-        node_details = build_node_details_map(bundle, result.findings)
+        node_details = build_node_details_map(
+            bundle,
+            result.findings,
+            previous_addresses=history_addrs,
+        )
         if result.graph_html_path and Path(result.graph_html_path).is_file():
             raw_graph_html = Path(result.graph_html_path).read_text(encoding="utf-8")
-            interactive_html = inject_graph_node_inspector(raw_graph_html, node_details)
+            interactive_html = inject_graph_node_inspector(
+                raw_graph_html,
+                node_details,
+                chain=bundle.chain,
+            )
             components.html(interactive_html, height=660, scrolling=True)
         else:
             st.warning("資金流向圖譜不可用，其餘檢測結果仍可正常檢視。")
@@ -349,7 +384,9 @@ def _render_sidebar(base_cfg: AppConfig) -> None:
             path_by_name = {p.name: p for p in saved_paths}
             selected_name = st.selectbox("選擇本機案件 JSON", list(path_by_name.keys()))
             if st.button("載入本機案件"):
-                st.session_state["pipeline_result"] = load_case_result(path_by_name[selected_name])
+                loaded = load_case_result(path_by_name[selected_name])
+                _record_previous_target(loaded)
+                st.session_state["pipeline_result"] = loaded
         else:
             st.caption("尚無已保存之本機案件紀錄。")
 

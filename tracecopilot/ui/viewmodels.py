@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import unicodedata
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
@@ -14,6 +15,7 @@ from tracecopilot.config import AppConfig
 from tracecopilot.domain import (
     BtcTransaction,
     CaseBundle,
+    Chain,
     EvmTransfer,
     Finding,
     PipelineResult,
@@ -26,6 +28,13 @@ _NON_INVESTIGABLE_NODES: frozenset[str] = frozenset(
     {"<contract-creation>", "<non-standard-script>"}
 )
 
+COLOR_CURRENT_TARGET = "#1d4ed8"
+COLOR_PREVIOUS_TARGET = "#f59e0b"
+COLOR_FLAGGED_NODE = "#dc2626"
+COLOR_COUNTERPARTY_NODE = "#64748b"
+COLOR_BTC_HUB_NODE = "#0f766e"
+COLOR_SPECIAL_NODE = "#7c3aed"
+
 
 @dataclass(frozen=True)
 class NodeDetailView:
@@ -34,6 +43,9 @@ class NodeDetailView:
     node_id: str
     investigable: bool
     role: str
+    color: str
+    is_previous_target: bool
+    is_flagged: bool
     inbound_count: int
     outbound_count: int
     tx_count: int
@@ -276,10 +288,22 @@ def _format_decimal_clean(value: Decimal) -> str:
 
 
 class _NodeAccumulator:
-    def __init__(self, node_id: str, *, role: str, investigable: bool) -> None:
+    def __init__(
+        self,
+        node_id: str,
+        *,
+        role: str,
+        color: str,
+        investigable: bool,
+        is_previous_target: bool = False,
+        is_flagged: bool = False,
+    ) -> None:
         self.node_id = node_id
         self.role = role
+        self.color = color
         self.investigable = investigable
+        self.is_previous_target = is_previous_target
+        self.is_flagged = is_flagged
         self.inbound_count = 0
         self.outbound_count = 0
         self.tx_hashes: set[str] = set()
@@ -337,6 +361,9 @@ class _NodeAccumulator:
             node_id=self.node_id,
             investigable=self.investigable,
             role=self.role,
+            color=self.color,
+            is_previous_target=self.is_previous_target,
+            is_flagged=self.is_flagged,
             inbound_count=self.inbound_count,
             outbound_count=self.outbound_count,
             tx_count=len(self.tx_hashes),
@@ -353,12 +380,32 @@ def _node_key(address: str) -> str:
     return address.lower() if address.startswith(("0x", "0X")) else address
 
 
+def build_graph_legend_items(chain: Chain) -> tuple[tuple[str, str], ...]:
+    """Return neutral color legend entries for the transaction graph."""
+    items: list[tuple[str, str]] = [
+        (COLOR_CURRENT_TARGET, "藍色：目前查詢地址"),
+        (COLOR_PREVIOUS_TARGET, "琥珀金：原先查詢地址（涉入疑似態樣時加紅框）"),
+        (COLOR_FLAGGED_NODE, "紅色：涉入疑似態樣之地址／交易邊"),
+        (COLOR_COUNTERPARTY_NODE, "灰藍色：一般關聯地址／一般交易邊"),
+    ]
+    if chain == Chain.BITCOIN:
+        items.append(
+            (COLOR_BTC_HUB_NODE, "青綠方塊／虛線：BTC 交易中繼節點與 UTXO 關聯邊（推導檢視）")
+        )
+    return tuple(items)
+
+
 def build_node_details_map(
     bundle: CaseBundle,
     findings: list[Finding],
+    *,
+    previous_addresses: Collection[str] = (),
 ) -> dict[str, NodeDetailView]:
     """Compute deterministic per-node detail summaries from ``bundle`` and ``findings``."""
     target_lower = bundle.target_address.lower()
+    prev_lower = {addr.strip().lower() for addr in previous_addresses if addr.strip()} - {
+        target_lower
+    }
     flagged_addrs = {addr.lower() for f in findings for addr in f.addresses}
     addr_patterns: dict[str, list[str]] = {}
     tx_patterns: dict[str, list[str]] = {}
@@ -379,21 +426,39 @@ def build_node_details_map(
         if key in acc:
             return acc[key]
         low = address.lower()
+        is_flagged = low in flagged_addrs
+        is_prev = low in prev_lower
         if low == target_lower:
-            role = "目標查詢地址"
-        elif low in flagged_addrs:
+            role = "目前查詢地址"
+            color = COLOR_CURRENT_TARGET
+        elif is_prev and is_flagged:
+            role = "原先查詢地址（涉入疑似態樣）"
+            color = COLOR_PREVIOUS_TARGET
+        elif is_prev:
+            role = "原先查詢地址"
+            color = COLOR_PREVIOUS_TARGET
+        elif is_flagged:
             role = "涉入疑似態樣地址"
+            color = COLOR_FLAGGED_NODE
         else:
             role = "關聯地址"
-        node = _NodeAccumulator(key, role=role, investigable=key not in _NON_INVESTIGABLE_NODES)
+            color = COLOR_COUNTERPARTY_NODE
+        node = _NodeAccumulator(
+            key,
+            role=role,
+            color=color,
+            investigable=key not in _NON_INVESTIGABLE_NODES,
+            is_previous_target=is_prev,
+            is_flagged=is_flagged,
+        )
         for pat in addr_patterns.get(low, ()):
             node.add_pattern(pat)
         acc[key] = node
         return node
 
-    def _get_special(node_id: str, role: str) -> _NodeAccumulator:
+    def _get_special(node_id: str, role: str, color: str = COLOR_SPECIAL_NODE) -> _NodeAccumulator:
         if node_id not in acc:
-            acc[node_id] = _NodeAccumulator(node_id, role=role, investigable=False)
+            acc[node_id] = _NodeAccumulator(node_id, role=role, color=color, investigable=False)
         return acc[node_id]
 
     _get_addr(bundle.target_address)
@@ -429,8 +494,13 @@ def build_node_details_map(
             )
         elif isinstance(tx, BtcTransaction):
             hub_id = f"tx:{tx.tx_hash}"
-            hub = _get_special(hub_id, "BTC 交易節點")
-            for pat in tx_patterns.get(tx.tx_hash.lower(), ()):
+            hub_pats = tx_patterns.get(tx.tx_hash.lower(), ())
+            hub = _get_special(
+                hub_id,
+                "BTC 交易節點",
+                color="#ea580c" if hub_pats else COLOR_BTC_HUB_NODE,
+            )
+            for pat in hub_pats:
                 hub.add_pattern(pat)
             for leg in tx.inputs:
                 node = (
@@ -489,8 +559,14 @@ def build_node_details_map(
 def build_address_summary_rows(
     details_map: dict[str, NodeDetailView],
 ) -> list[dict[str, str | int]]:
-    """Build sorted summary rows for investigable addresses (target & flagged first)."""
-    role_rank = {"目標查詢地址": 0, "涉入疑似態樣地址": 1, "關聯地址": 2}
+    """Build sorted summary rows for investigable addresses (current & previous targets first)."""
+    role_rank = {
+        "目前查詢地址": 0,
+        "原先查詢地址（涉入疑似態樣）": 1,
+        "原先查詢地址": 2,
+        "涉入疑似態樣地址": 3,
+        "關聯地址": 4,
+    }
     investigable_nodes = [d for d in details_map.values() if d.investigable]
     investigable_nodes.sort(key=lambda d: (role_rank.get(d.role, 9), -d.tx_count, d.node_id))
 
@@ -518,6 +594,58 @@ div.vis-tooltip {
   word-break: break-all !important;
   font-size: 12px !important;
   line-height: 1.45 !important;
+}
+#tc-graph-legend {
+  position: fixed;
+  top: 14px;
+  left: 14px;
+  background: rgba(15, 23, 42, 0.92);
+  color: #f8fafc;
+  border: 1px solid #334155;
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-family: "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif;
+  font-size: 12px;
+  line-height: 1.45;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.35);
+  z-index: 9998;
+  max-width: 290px;
+}
+#tc-graph-legend .tc-legend-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+#tc-graph-legend .tc-legend-title {
+  font-weight: 700;
+  font-size: 12px;
+  color: #e2e8f0;
+}
+#tc-graph-legend .tc-legend-toggle {
+  background: transparent;
+  color: #94a3b8;
+  border: 1px solid #475569;
+  border-radius: 4px;
+  font-size: 11px;
+  line-height: 1;
+  padding: 2px 5px;
+  cursor: pointer;
+}
+#tc-graph-legend .tc-legend-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+#tc-graph-legend .tc-swatch {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  display: inline-block;
+  border: 1px solid rgba(255, 255, 255, 0.35);
 }
 #tc-node-inspector {
   position: fixed;
@@ -614,19 +742,63 @@ div.vis-tooltip {
   color: #fbbf24;
 }
 </style>
+<div id="tc-graph-legend" aria-label="圖譜顏色涵義"></div>
 <div id="tc-node-inspector" role="dialog" aria-label="節點詳細資料"></div>
 <script id="tc-node-details-data" type="application/json">__NODE_DATA_JSON__</script>
+<script id="tc-graph-legend-data" type="application/json">__LEGEND_DATA_JSON__</script>
 <script>
 (function () {
   var dataEl = document.getElementById("tc-node-details-data");
+  var legendDataEl = document.getElementById("tc-graph-legend-data");
+  var legendEl = document.getElementById("tc-graph-legend");
   var panel = document.getElementById("tc-node-inspector");
   if (!dataEl || !panel) { return; }
   var detailsMap = {};
+  var legendItems = [];
   try { detailsMap = JSON.parse(dataEl.textContent || "{}"); } catch (e) { return; }
+  try { legendItems = JSON.parse((legendDataEl && legendDataEl.textContent) || "[]"); } catch (e) {}
 
   function clearEl(el) {
     while (el.firstChild) { el.removeChild(el.firstChild); }
   }
+
+  function renderLegend() {
+    if (!legendEl || !legendItems.length) { return; }
+    clearEl(legendEl);
+    var header = document.createElement("div");
+    header.className = "tc-legend-header";
+    var title = document.createElement("span");
+    title.className = "tc-legend-title";
+    title.textContent = "顏色涵義";
+    var body = document.createElement("div");
+    var toggle = document.createElement("button");
+    toggle.className = "tc-legend-toggle";
+    toggle.type = "button";
+    toggle.textContent = "收合";
+    toggle.onclick = function () {
+      var hidden = body.style.display === "none";
+      body.style.display = hidden ? "block" : "none";
+      header.style.marginBottom = hidden ? "6px" : "0";
+      toggle.textContent = hidden ? "收合" : "展開";
+    };
+    header.appendChild(title);
+    header.appendChild(toggle);
+    legendEl.appendChild(header);
+    for (var i = 0; i < legendItems.length; i++) {
+      var row = document.createElement("div");
+      row.className = "tc-legend-item";
+      var swatch = document.createElement("span");
+      swatch.className = "tc-swatch";
+      swatch.style.backgroundColor = legendItems[i].color;
+      var text = document.createElement("span");
+      text.textContent = legendItems[i].label;
+      row.appendChild(swatch);
+      row.appendChild(text);
+      body.appendChild(row);
+    }
+    legendEl.appendChild(body);
+  }
+  renderLegend();
 
   function addRow(parent, labelText, valueText) {
     var row = document.createElement("div");
@@ -701,6 +873,9 @@ div.vis-tooltip {
     var badge = document.createElement("span");
     badge.className = "tc-badge";
     badge.textContent = info.role;
+    if (info.color) {
+      badge.style.backgroundColor = info.color;
+    }
     var closeBtn = document.createElement("button");
     closeBtn.className = "tc-close";
     closeBtn.type = "button";
@@ -790,12 +965,47 @@ div.vis-tooltip {
     } catch (e) {}
   }
 
+  function applyPreviousTargetColors() {
+    try {
+      if (!window.nodes || typeof window.nodes.get !== "function" || typeof window.nodes.update !== "function") {
+        return;
+      }
+      var updates = [];
+      var items = window.nodes.get();
+      for (var i = 0; i < items.length; i++) {
+        var info = detailsMap[String(items[i].id)];
+        if (info && info.is_previous_target) {
+          var colorObj = {
+            background: info.color,
+            border: info.is_flagged ? "#dc2626" : "#b45309",
+            highlight: {
+              background: info.color,
+              border: info.is_flagged ? "#dc2626" : "#78350f",
+            },
+          };
+          updates.push({
+            id: items[i].id,
+            color: colorObj,
+            borderWidth: info.is_flagged ? 3 : 2,
+            size: 22,
+            title: info.role + "\n" + info.node_id,
+          });
+          if (window.nodeColors) {
+            window.nodeColors[items[i].id] = colorObj;
+          }
+        }
+      }
+      if (updates.length) { window.nodes.update(updates); }
+    } catch (e) {}
+  }
+
   function attach() {
     if (typeof window.network === "undefined" || !window.network || typeof window.network.on !== "function") {
       setTimeout(attach, 150);
       return;
     }
     normalizePlainTooltips();
+    applyPreviousTargetColors();
     window.network.on("click", function (params) {
       if (params && params.nodes && params.nodes.length > 0) {
         showNode(String(params.nodes[0]));
@@ -813,13 +1023,18 @@ div.vis-tooltip {
 def inject_graph_node_inspector(
     graph_html: str,
     details_map: dict[str, NodeDetailView],
+    *,
+    chain: Chain = Chain.ETHEREUM,
 ) -> str:
-    """Attach a DOM-textContent-only click inspector popup with 「調查此地址」 to PyVis HTML."""
+    """Attach a DOM-textContent-only click inspector popup, color legend, and previous-target styling."""
     serialized_map = {
         node_id: {
             "node_id": d.node_id,
             "investigable": d.investigable,
             "role": d.role,
+            "color": d.color,
+            "is_previous_target": d.is_previous_target,
+            "is_flagged": d.is_flagged,
             "inbound_count": d.inbound_count,
             "outbound_count": d.outbound_count,
             "tx_count": d.tx_count,
@@ -839,13 +1054,21 @@ def inject_graph_node_inspector(
         }
         for node_id, d in details_map.items()
     }
-    safe_json = (
-        json.dumps(serialized_map, ensure_ascii=False)
-        .replace("<", "\\u003c")
-        .replace(">", "\\u003e")
-        .replace("&", "\\u0026")
+    legend_payload = [
+        {"color": color, "label": label} for color, label in build_graph_legend_items(chain)
+    ]
+
+    def _safe_json(obj: object) -> str:
+        return (
+            json.dumps(obj, ensure_ascii=False)
+            .replace("<", "\\u003c")
+            .replace(">", "\\u003e")
+            .replace("&", "\\u0026")
+        )
+
+    snippet = _INSPECTOR_TEMPLATE.replace("__NODE_DATA_JSON__", _safe_json(serialized_map)).replace(
+        "__LEGEND_DATA_JSON__", _safe_json(legend_payload)
     )
-    snippet = _INSPECTOR_TEMPLATE.replace("__NODE_DATA_JSON__", safe_json)
     if "</body>" in graph_html:
         return graph_html.replace("</body>", snippet + "\n</body>", 1)
     return graph_html + snippet

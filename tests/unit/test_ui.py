@@ -31,17 +31,19 @@ from tracecopilot.domain import (
 from tracecopilot.pipeline import save_case_result
 from tracecopilot.report import FIXED_FOOTER_DISCLAIMER
 from tracecopilot.ui import (
-    app as ui_app,
-)
-from tracecopilot.ui import (
+    COLOR_PREVIOUS_TARGET,
     build_address_summary_rows,
     build_findings_rows,
+    build_graph_legend_items,
     build_llm_display_sections,
     build_node_details_map,
     build_transactions_rows,
     build_ui_env,
     format_coverage_summary,
     inject_graph_node_inspector,
+)
+from tracecopilot.ui import (
+    app as ui_app,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -601,7 +603,7 @@ def test_node_details_map_and_graph_inspector_injection() -> None:
     assert TARGET_ETH in details
     assert PEER_ETH in details
     assert details[TARGET_ETH].investigable is True
-    assert details[TARGET_ETH].role == "目標查詢地址"
+    assert details[TARGET_ETH].role == "目前查詢地址"
     assert details[TARGET_ETH].outbound_count == 1
     assert details[TARGET_ETH].outbound_totals == ("2.5 USDT",)
     assert details[PEER_ETH].role == "涉入疑似態樣地址"
@@ -637,14 +639,61 @@ def test_node_details_map_and_graph_inspector_injection() -> None:
     assert btc_details["tx:" + "b" * 64].investigable is False
     assert btc_details["<non-standard-script>"].investigable is False
 
-    # Inspector injection escapes HTML/script tags safely and includes "調查此地址".
+    # Inspector injection escapes HTML/script tags safely and includes "調查此地址" & color legend.
     base_html = (
         "<html><body><div id='mynetwork'></div><script>var network = {};</script></body></html>"
     )
     enhanced = inject_graph_node_inspector(base_html, details)
     assert "調查此地址" in enhanced
     assert "tc-node-inspector" in enhanced
+    assert "tc-graph-legend" in enhanced
+    assert "原先查詢地址" in enhanced
+    assert COLOR_PREVIOUS_TARGET in enhanced
     assert "innerHTML" not in enhanced
+
+
+def test_previous_queried_address_color_role_and_legend_items() -> None:
+    res = _sample_evm_result()
+    assert res.bundle is not None
+
+    # PEER_ETH was previously investigated AND is also flagged by a finding.
+    details = build_node_details_map(
+        res.bundle,
+        res.findings,
+        previous_addresses=[TARGET_ETH, PEER_ETH],
+    )
+    # Current target stays "目前查詢地址" (blue), NOT downgraded to previous target.
+    assert details[TARGET_ETH].role == "目前查詢地址"
+    assert details[TARGET_ETH].is_previous_target is False
+
+    # Previously queried flagged address gets amber color and combined role.
+    assert details[PEER_ETH].is_previous_target is True
+    assert details[PEER_ETH].color == COLOR_PREVIOUS_TARGET
+    assert "原先查詢地址" in details[PEER_ETH].role
+    assert "涉入疑似態樣" in details[PEER_ETH].role
+
+    # Unflagged previously queried address gets plain "原先查詢地址".
+    unflagged_details = build_node_details_map(
+        res.bundle,
+        [],
+        previous_addresses=[PEER_ETH],
+    )
+    assert unflagged_details[PEER_ETH].role == "原先查詢地址"
+    assert unflagged_details[PEER_ETH].color == COLOR_PREVIOUS_TARGET
+    assert unflagged_details[PEER_ETH].is_flagged is False
+
+    # Legend covers all key colors for both ETH and BTC.
+    eth_legend = build_graph_legend_items(Chain.ETHEREUM)
+    eth_labels = " ".join(label for _c, label in eth_legend)
+    assert "目前查詢地址" in eth_labels
+    assert "原先查詢地址" in eth_labels
+    assert "涉入疑似態樣" in eth_labels
+    assert "一般關聯地址" in eth_labels
+
+    btc_legend = build_graph_legend_items(Chain.BITCOIN)
+    btc_labels = " ".join(label for _c, label in btc_legend)
+    assert "UTXO 關聯邊" in btc_labels
+    assert "原先查詢地址" in btc_labels
 
 
 def test_selecting_address_opens_detail_dialog_and_triggers_investigation(
@@ -668,7 +717,9 @@ def test_selecting_address_opens_detail_dialog_and_triggers_investigation(
         limit: int = 50,
     ) -> PipelineResult:
         investigated.append((chain, address))
-        return res
+        assert res.bundle is not None
+        next_bundle = res.bundle.model_copy(update={"target_address": address})
+        return res.model_copy(update={"bundle": next_bundle})
 
     # Step 1: Select row 1 (PEER_ETH) and click "調查此地址" inside the detail popup dialog.
     fake_st = _FakeStreamlit(
@@ -695,3 +746,6 @@ def test_selecting_address_opens_detail_dialog_and_triggers_investigation(
     ui_app.main()
     assert investigated == [(Chain.ETHEREUM, PEER_ETH)]
     assert "pending_investigate_address" not in fake_st.session_state
+    # Previous target address TARGET_ETH was recorded in investigated_history and displayed!
+    assert TARGET_ETH in fake_st.session_state.get("investigated_history", [])
+    assert any("原先查詢地址（琥珀金標示）" in c and TARGET_ETH in c for c in fake_st.captions)

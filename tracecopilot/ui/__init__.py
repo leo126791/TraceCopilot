@@ -1,6 +1,11 @@
 """Streamlit presentation layer (no business logic)."""
 
 from tracecopilot.ui.viewmodels import (
+    COLOR_BTC_HUB_NODE,
+    COLOR_COUNTERPARTY_NODE,
+    COLOR_CURRENT_TARGET,
+    COLOR_FLAGGED_NODE,
+    COLOR_PREVIOUS_TARGET,
     CoverageSummaryView,
     LLMDisplaySections,
     NodeDetailView,
@@ -8,6 +13,7 @@ from tracecopilot.ui.viewmodels import (
     VerifiedFlagDisplay,
     build_address_summary_rows,
     build_findings_rows,
+    build_graph_legend_items,
     build_llm_display_sections,
     build_node_details_map,
     build_transactions_rows,
@@ -18,6 +24,11 @@ from tracecopilot.ui.viewmodels import (
 )
 
 __all__ = [
+    "COLOR_BTC_HUB_NODE",
+    "COLOR_COUNTERPARTY_NODE",
+    "COLOR_CURRENT_TARGET",
+    "COLOR_FLAGGED_NODE",
+    "COLOR_PREVIOUS_TARGET",
     "CoverageSummaryView",
     "LLMDisplaySections",
     "NodeDetailView",
@@ -25,6 +36,7 @@ __all__ = [
     "VerifiedFlagDisplay",
     "build_address_summary_rows",
     "build_findings_rows",
+    "build_graph_legend_items",
     "build_llm_display_sections",
     "build_node_details_map",
     "build_transactions_rows",
