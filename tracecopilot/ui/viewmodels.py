@@ -510,8 +510,15 @@ def build_address_summary_rows(
     return rows
 
 
-_INSPECTOR_TEMPLATE = """
+_INSPECTOR_TEMPLATE = r"""
 <style>
+div.vis-tooltip {
+  max-width: 380px !important;
+  white-space: pre-wrap !important;
+  word-break: break-all !important;
+  font-size: 12px !important;
+  line-height: 1.45 !important;
+}
 #tc-node-inspector {
   position: fixed;
   top: 14px;
@@ -636,17 +643,36 @@ _INSPECTOR_TEMPLATE = """
 
   function triggerParentInvestigate(addr, hintEl) {
     try {
-      var pdoc = window.parent && window.parent.document;
+      var pwin = window.parent;
+      var pdoc = pwin && pwin.document;
       if (!pdoc) { throw new Error("no parent"); }
       var input = pdoc.querySelector('input[aria-label="目標鏈上地址"]');
       if (!input) { throw new Error("input not found"); }
+
+      input.focus();
+      var prevVal = input.value;
       var setter = Object.getOwnPropertyDescriptor(
-        window.parent.HTMLInputElement.prototype,
+        pwin.HTMLInputElement.prototype,
         "value"
       ).set;
       setter.call(input, addr);
-      input.dispatchEvent(new window.parent.Event("input", { bubbles: true }));
-      input.dispatchEvent(new window.parent.Event("change", { bubbles: true }));
+      if (input._valueTracker) {
+        input._valueTracker.setValue(prevVal);
+      }
+      input.dispatchEvent(new pwin.Event("input", { bubbles: true }));
+      input.dispatchEvent(
+        new pwin.KeyboardEvent("keydown", {
+          key: "Enter",
+          code: "Enter",
+          keyCode: 13,
+          which: 13,
+          bubbles: true,
+        })
+      );
+      input.dispatchEvent(new pwin.Event("change", { bubbles: true }));
+      input.blur();
+
+      hintEl.textContent = "已填入地址，正在啟動鏈上調查...";
       setTimeout(function () {
         var buttons = pdoc.querySelectorAll("button");
         for (var i = 0; i < buttons.length; i++) {
@@ -656,8 +682,7 @@ _INSPECTOR_TEMPLATE = """
           }
         }
         hintEl.textContent = "已將地址填入左側欄位，請點擊「執行鏈上金流分析」。";
-      }, 120);
-      hintEl.textContent = "正在啟動此地址之鏈上調查...";
+      }, 450);
     } catch (err) {
       if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(addr).catch(function () {});
@@ -743,11 +768,34 @@ _INSPECTOR_TEMPLATE = """
     panel.style.display = "block";
   }
 
+  function normalizePlainTooltips() {
+    try {
+      var datasets = [window.nodes, window.edges];
+      for (var d = 0; d < datasets.length; d++) {
+        var ds = datasets[d];
+        if (!ds || typeof ds.get !== "function" || typeof ds.update !== "function") { continue; }
+        var updates = [];
+        var items = ds.get();
+        for (var i = 0; i < items.length; i++) {
+          var t = items[i].title;
+          if (typeof t === "string" && t.indexOf("<br>") !== -1) {
+            updates.push({
+              id: items[i].id,
+              title: t.replace(/<br\s*\/?>/gi, "\n").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&"),
+            });
+          }
+        }
+        if (updates.length) { ds.update(updates); }
+      }
+    } catch (e) {}
+  }
+
   function attach() {
     if (typeof window.network === "undefined" || !window.network || typeof window.network.on !== "function") {
       setTimeout(attach, 150);
       return;
     }
+    normalizePlainTooltips();
     window.network.on("click", function (params) {
       if (params && params.nodes && params.nodes.length > 0) {
         showNode(String(params.nodes[0]));
