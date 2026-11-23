@@ -1,0 +1,69 @@
+{
+  "case_id": "golden-evm-peel-chain-hit",
+  "chain": "ethereum",
+  "target_address": "0x06b126735cb3c6fdf38efdeb2d37ac12f95a26a4",
+  "transactions": [
+    {
+      "kind": "evm",
+      "tx_hash": "0x01bb08dcc604054461b0120a733a9fcef0484ec55d4a3e1a0053f8c35baac87c",
+      "log_index": 0,
+      "block_time": "2026-11-14T12:00:00Z",
+      "from_addr": "0x06b126735cb3c6fdf38efdeb2d37ac12f95a26a4",
+      "to_addr": "0x669c8ee19a96600e94b25107e54a334bc1cdb35d",
+      "asset_symbol": "USDT",
+      "asset_contract": "0xdac17f958d2ee523a2206206994597c13d831ec7",
+      "decimals": 6,
+      "amount_raw": "1000000000",
+      "amount": "1000",
+      "provenance": {
+        "source_api": "etherscan_v2:tokentx",
+        "fetched_at": "2026-11-14T12:00:00Z",
+        "raw_ref": "synthetic:golden"
+      }
+    },
+    {
+      "kind": "evm",
+      "tx_hash": "0x8e1ac8ef1691e473f8cb474e95171ca1b2472e7b7ff8adb8ba82e24ac9ed5e8e",
+      "log_index": 1,
+      "block_time": "2026-11-14T12:15:00Z",
+      "from_addr": "0x669c8ee19a96600e94b25107e54a334bc1cdb35d",
+      "to_addr": "0xa654691bb49c9b714cdbc352350856edaf97ca25",
+      "asset_symbol": "USDT",
+      "asset_contract": "0xdac17f958d2ee523a2206206994597c13d831ec7",
+      "decimals": 6,
+      "amount_raw": "900000000",
+      "amount": "900",
+      "provenance": {
+        "source_api": "etherscan_v2:tokentx",
+        "fetched_at": "2026-11-14T12:00:00Z",
+        "raw_ref": "synthetic:golden"
+      }
+    },
+    {
+      "kind": "evm",
+      "tx_hash": "0xe806e6936dc2b0164bbad96ea37dd732ad1b425d5192aa4b11eeecf3d46dac5f",
+      "log_index": 2,
+      "block_time": "2026-11-14T12:30:00Z",
+      "from_addr": "0xa654691bb49c9b714cdbc352350856edaf97ca25",
+      "to_addr": "0x3c53bb0e62704fa8691b83dcc809482432cfc0dc",
+      "asset_symbol": "USDT",
+      "asset_contract": "0xdac17f958d2ee523a2206206994597c13d831ec7",
+      "decimals": 6,
+      "amount_raw": "810000000",
+      "amount": "810",
+      "provenance": {
+        "source_api": "etherscan_v2:tokentx",
+        "fetched_at": "2026-11-14T12:00:00Z",
+        "raw_ref": "synthetic:golden"
+      }
+    }
+  ],
+  "coverage": {
+    "requested": 50,
+    "returned": 3,
+    "complete": true,
+    "oldest": "2026-11-14T12:00:00Z",
+    "newest": "2026-11-14T12:30:00Z",
+    "notes": []
+  }
+}

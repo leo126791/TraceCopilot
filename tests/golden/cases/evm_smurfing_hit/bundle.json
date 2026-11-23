@@ -1,0 +1,105 @@
+{
+  "case_id": "golden-evm-smurfing-hit",
+  "chain": "ethereum",
+  "target_address": "0x4d2a6710011eac3dc592b48d937842960425f4ed",
+  "transactions": [
+    {
+      "kind": "evm",
+      "tx_hash": "0x5e724906547f0570cbe383c8d51038d878ca833cb1590c6e0394a4f8dd7476bd",
+      "log_index": 0,
+      "block_time": "2026-11-14T12:00:00Z",
+      "from_addr": "0x4d2a6710011eac3dc592b48d937842960425f4ed",
+      "to_addr": "0xbb5dfe7ba67a6081c285b4c33eb3032186cc477f",
+      "asset_symbol": "USDT",
+      "asset_contract": "0xdac17f958d2ee523a2206206994597c13d831ec7",
+      "decimals": 6,
+      "amount_raw": "250000000",
+      "amount": "250",
+      "provenance": {
+        "source_api": "etherscan_v2:tokentx",
+        "fetched_at": "2026-11-14T12:00:00Z",
+        "raw_ref": "synthetic:golden"
+      }
+    },
+    {
+      "kind": "evm",
+      "tx_hash": "0xa7d11f9dd4664ea7582738c5ec91438a850b0361666da665dbd630b29f4e6845",
+      "log_index": 1,
+      "block_time": "2026-11-14T12:10:00Z",
+      "from_addr": "0x4d2a6710011eac3dc592b48d937842960425f4ed",
+      "to_addr": "0xbd9b5f277ae8c9061b9a4bd9cfa8b16bd4511ed5",
+      "asset_symbol": "USDT",
+      "asset_contract": "0xdac17f958d2ee523a2206206994597c13d831ec7",
+      "decimals": 6,
+      "amount_raw": "250000000",
+      "amount": "250",
+      "provenance": {
+        "source_api": "etherscan_v2:tokentx",
+        "fetched_at": "2026-11-14T12:00:00Z",
+        "raw_ref": "synthetic:golden"
+      }
+    },
+    {
+      "kind": "evm",
+      "tx_hash": "0x638a0bf05693cd856ddabe905ca40636309e89e2d13d0d5e8de34dd8c4dbafe1",
+      "log_index": 2,
+      "block_time": "2026-11-14T12:20:00Z",
+      "from_addr": "0x4d2a6710011eac3dc592b48d937842960425f4ed",
+      "to_addr": "0x34296738c0be263d7d4480744ada482683968ba7",
+      "asset_symbol": "USDT",
+      "asset_contract": "0xdac17f958d2ee523a2206206994597c13d831ec7",
+      "decimals": 6,
+      "amount_raw": "250000000",
+      "amount": "250",
+      "provenance": {
+        "source_api": "etherscan_v2:tokentx",
+        "fetched_at": "2026-11-14T12:00:00Z",
+        "raw_ref": "synthetic:golden"
+      }
+    },
+    {
+      "kind": "evm",
+      "tx_hash": "0x26a3824a616eabc6fe18e5f61cddd8bb2369f91f5e5de8a3e46d3e2fd332d4fb",
+      "log_index": 3,
+      "block_time": "2026-11-14T12:30:00Z",
+      "from_addr": "0x4d2a6710011eac3dc592b48d937842960425f4ed",
+      "to_addr": "0x1dd1e6eae8837e31ba190865e7c1d7f840ee1a7b",
+      "asset_symbol": "USDT",
+      "asset_contract": "0xdac17f958d2ee523a2206206994597c13d831ec7",
+      "decimals": 6,
+      "amount_raw": "250000000",
+      "amount": "250",
+      "provenance": {
+        "source_api": "etherscan_v2:tokentx",
+        "fetched_at": "2026-11-14T12:00:00Z",
+        "raw_ref": "synthetic:golden"
+      }
+    },
+    {
+      "kind": "evm",
+      "tx_hash": "0x74596c2da9d61675a76f49a4e4308ce5c3077b6b464f73a26e5aa5e32e443ba1",
+      "log_index": 4,
+      "block_time": "2026-11-14T12:40:00Z",
+      "from_addr": "0x4d2a6710011eac3dc592b48d937842960425f4ed",
+      "to_addr": "0xfd994e90bc6685f827470ae875f6735b9207c1d2",
+      "asset_symbol": "USDT",
+      "asset_contract": "0xdac17f958d2ee523a2206206994597c13d831ec7",
+      "decimals": 6,
+      "amount_raw": "250000000",
+      "amount": "250",
+      "provenance": {
+        "source_api": "etherscan_v2:tokentx",
+        "fetched_at": "2026-11-14T12:00:00Z",
+        "raw_ref": "synthetic:golden"
+      }
+    }
+  ],
+  "coverage": {
+    "requested": 50,
+    "returned": 5,
+    "complete": true,
+    "oldest": "2026-11-14T12:00:00Z",
+    "newest": "2026-11-14T12:40:00Z",
+    "notes": []
+  }
+}

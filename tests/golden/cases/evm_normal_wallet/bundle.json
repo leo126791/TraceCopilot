@@ -1,0 +1,51 @@
+{
+  "case_id": "golden-evm-normal-wallet",
+  "chain": "ethereum",
+  "target_address": "0xefe23cb431da950b82818db9e0448d4dea1268aa",
+  "transactions": [
+    {
+      "kind": "evm",
+      "tx_hash": "0xbb1e22918233de82012a0945fd26424aea24e02905f786c3a2a1d82c63362c2d",
+      "log_index": 0,
+      "block_time": "2026-11-14T12:00:00Z",
+      "from_addr": "0x09d6888e27b324a71449f4a8f1e4dd01ca59a0b5",
+      "to_addr": "0xefe23cb431da950b82818db9e0448d4dea1268aa",
+      "asset_symbol": "USDT",
+      "asset_contract": "0xdac17f958d2ee523a2206206994597c13d831ec7",
+      "decimals": 6,
+      "amount_raw": "120000000",
+      "amount": "120",
+      "provenance": {
+        "source_api": "etherscan_v2:tokentx",
+        "fetched_at": "2026-11-14T12:00:00Z",
+        "raw_ref": "synthetic:golden"
+      }
+    },
+    {
+      "kind": "evm",
+      "tx_hash": "0x06d745b9eb78f11c0fa9b7c9a2133d675f48ce07d1a68ca2d2530f05728be793",
+      "log_index": 1,
+      "block_time": "2026-11-17T12:00:00Z",
+      "from_addr": "0xefe23cb431da950b82818db9e0448d4dea1268aa",
+      "to_addr": "0xed92826047e5f72ef434aa98d18aef4152ae673c",
+      "asset_symbol": "USDT",
+      "asset_contract": "0xdac17f958d2ee523a2206206994597c13d831ec7",
+      "decimals": 6,
+      "amount_raw": "40000000",
+      "amount": "40",
+      "provenance": {
+        "source_api": "etherscan_v2:tokentx",
+        "fetched_at": "2026-11-14T12:00:00Z",
+        "raw_ref": "synthetic:golden"
+      }
+    }
+  ],
+  "coverage": {
+    "requested": 50,
+    "returned": 2,
+    "complete": true,
+    "oldest": "2026-11-14T12:00:00Z",
+    "newest": "2026-11-17T12:00:00Z",
+    "notes": []
+  }
+}

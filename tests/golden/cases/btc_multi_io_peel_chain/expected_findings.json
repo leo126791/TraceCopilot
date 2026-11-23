@@ -1,0 +1,33 @@
+{
+  "risk_score": 30,
+  "findings": [
+    {
+      "pattern": "peel_chain",
+      "tx_hashes": [
+        "1404c201cbe12f9d5626ab0b963711919b2bc612a8404e72cb0ad43a79e7a877",
+        "4a88f632c93c5b5c90f8c10668a0f5bd2cdf6639db917e19f691727b9419fb1f",
+        "36b2224f735d281fa4146f46d46b80a183fde145ed740143fc587329e46cc3c6"
+      ],
+      "addresses": [
+        "bc1qtargetefc20cad49a0",
+        "bc1qcoinputbae56b12bafe",
+        "bc1qpeel182bf089ee756",
+        "bc1qhop1958ccf906abe",
+        "bc1qpeel224f3f3362d88",
+        "bc1qhop2e4fdd3287270",
+        "bc1qpeel383f2abf0f662",
+        "bc1qhop3347568601bb2"
+      ],
+      "params": {
+        "asset": "SAT",
+        "hop_count": 3,
+        "max_hop_seconds": 1500,
+        "initial_amount": "995000",
+        "final_amount": "715000"
+      },
+      "score_contribution": 30,
+      "rule_version": "0.1.0",
+      "provisional": true
+    }
+  ]
+}

@@ -1,0 +1,51 @@
+{
+  "case_id": "golden-evm-pass-through-boundary-hit",
+  "chain": "ethereum",
+  "target_address": "0x8b57be67ddd45ff84679cadf40a0092d95136ca8",
+  "transactions": [
+    {
+      "kind": "evm",
+      "tx_hash": "0x2304533cdf03b270896f23deaf708125e777cc848ed1c034009382bdac6e382b",
+      "log_index": 0,
+      "block_time": "2026-11-14T12:00:00Z",
+      "from_addr": "0x294c5870ebb8c76ee3ccea1d9519e61fdbb330b8",
+      "to_addr": "0x8b57be67ddd45ff84679cadf40a0092d95136ca8",
+      "asset_symbol": "USDT",
+      "asset_contract": "0xdac17f958d2ee523a2206206994597c13d831ec7",
+      "decimals": 6,
+      "amount_raw": "1000000000",
+      "amount": "1000",
+      "provenance": {
+        "source_api": "etherscan_v2:tokentx",
+        "fetched_at": "2026-11-14T12:00:00Z",
+        "raw_ref": "synthetic:golden"
+      }
+    },
+    {
+      "kind": "evm",
+      "tx_hash": "0xb56573e1cac687474a3d90e66a869abc6f4813fa0e08d5c25635cdd8e0ce9745",
+      "log_index": 1,
+      "block_time": "2026-11-14T12:30:00Z",
+      "from_addr": "0x8b57be67ddd45ff84679cadf40a0092d95136ca8",
+      "to_addr": "0x62150382a182249da002a3da14c96ace623780b3",
+      "asset_symbol": "USDT",
+      "asset_contract": "0xdac17f958d2ee523a2206206994597c13d831ec7",
+      "decimals": 6,
+      "amount_raw": "800000000",
+      "amount": "800",
+      "provenance": {
+        "source_api": "etherscan_v2:tokentx",
+        "fetched_at": "2026-11-14T12:00:00Z",
+        "raw_ref": "synthetic:golden"
+      }
+    }
+  ],
+  "coverage": {
+    "requested": 50,
+    "returned": 2,
+    "complete": true,
+    "oldest": "2026-11-14T12:00:00Z",
+    "newest": "2026-11-14T12:30:00Z",
+    "notes": []
+  }
+}

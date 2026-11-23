@@ -57,7 +57,13 @@ def test_load_default_config_with_llm_none_succeeds() -> None:
     assert cfg.data_sources.etherscan_rps == 3.0
     assert cfg.data_sources.etherscan_chain_id == 1
     assert cfg.log_level == "INFO"
-    assert cfg.rules.rules == {}
+    assert set(cfg.rules.rules) == {
+        "smurfing",
+        "rapid_aggregation",
+        "pass_through",
+        "peel_chain",
+    }
+    assert all(entry.provisional for entry in cfg.rules.rules.values())
 
 
 def test_load_verified_llm_provider_and_secret_masking(tmp_path: Path) -> None:

@@ -1,4 +1,53 @@
-# 偵測規則閾值設定檔。
-# 依 SKILL.md §8 與 references/architecture-and-contracts.md §4：
-# 實作 detect/ 模組時，若由 agent 提出暫定閾值，須標註 PROVISIONAL = true 並記錄於 ADR，
-# 待人類確認後才改為 false。任務 0（骨架階段）不預先寫死業務閾值。
+# 偵測規則暫定閾值設定檔（PROVISIONAL）
+# 依 SKILL.md §8 與 docs/decisions/ADR-0002-detection-rules.md：
+# 下方所有閾值均為 agent 提出之暫定值（provisional = true），須經人類專責人員確認後方可改為 false。
+# 金額與比例一律以十進位字串表示，禁用浮點數。
+
+[rules.smurfing]
+enabled = true
+provisional = true
+score_weight = 30
+
+[rules.smurfing.params]
+window_minutes = 60
+min_tx_count = 4
+min_unique_recipients = 4
+min_single_amount_evm = "10"
+min_single_sat_btc = 10000
+
+[rules.rapid_aggregation]
+enabled = true
+provisional = true
+score_weight = 25
+
+[rules.rapid_aggregation.params]
+window_minutes = 60
+min_tx_count = 4
+min_unique_senders = 4
+min_single_amount_evm = "10"
+min_single_sat_btc = 10000
+
+[rules.pass_through]
+enabled = true
+provisional = true
+score_weight = 25
+
+[rules.pass_through.params]
+window_minutes = 30
+min_total_amount_evm = "100"
+min_total_sat_btc = 100000
+min_out_to_in_ratio = "0.80"
+max_out_to_in_ratio = "1.05"
+
+[rules.peel_chain]
+enabled = true
+provisional = true
+score_weight = 30
+
+[rules.peel_chain.params]
+min_hops = 3
+max_hop_minutes = 60
+min_retention_ratio = "0.50"
+max_retention_ratio = "0.99"
+min_initial_amount_evm = "100"
+min_initial_sat_btc = 100000

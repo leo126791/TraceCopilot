@@ -1,0 +1,29 @@
+{
+  "risk_score": 30,
+  "findings": [
+    {
+      "pattern": "peel_chain",
+      "tx_hashes": [
+        "0x01bb08dcc604054461b0120a733a9fcef0484ec55d4a3e1a0053f8c35baac87c",
+        "0x8e1ac8ef1691e473f8cb474e95171ca1b2472e7b7ff8adb8ba82e24ac9ed5e8e",
+        "0xe806e6936dc2b0164bbad96ea37dd732ad1b425d5192aa4b11eeecf3d46dac5f"
+      ],
+      "addresses": [
+        "0x06b126735cb3c6fdf38efdeb2d37ac12f95a26a4",
+        "0x669c8ee19a96600e94b25107e54a334bc1cdb35d",
+        "0xa654691bb49c9b714cdbc352350856edaf97ca25",
+        "0x3c53bb0e62704fa8691b83dcc809482432cfc0dc"
+      ],
+      "params": {
+        "asset": "USDT",
+        "hop_count": 3,
+        "max_hop_seconds": 900,
+        "initial_amount": "1000",
+        "final_amount": "810"
+      },
+      "score_contribution": 30,
+      "rule_version": "0.1.0",
+      "provisional": true
+    }
+  ]
+}

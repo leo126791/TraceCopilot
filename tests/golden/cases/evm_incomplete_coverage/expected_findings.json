@@ -1,0 +1,31 @@
+{
+  "risk_score": 30,
+  "findings": [
+    {
+      "pattern": "smurfing",
+      "tx_hashes": [
+        "0xf465b109a5430ec0c6b54c2b7934d9940092eb0d5d747f5faf3d7ce56676c4df",
+        "0xe702e86703a02da0ebe3aac0eed94d9304d1db9fc5df7764bc3016dac4c9835f",
+        "0xf675a385c65b4ee3d23e93b08b269c80892cd9c71c7434a7ebbc8277178dc064",
+        "0x3ce3e4cf7e8f556ac23d431ac7f9302ca1ede8e0c8d41f34988293f9fb7bd3d1"
+      ],
+      "addresses": [
+        "0xe8e34d4037da6134df01cd4c0169cf080f2cc640",
+        "0x3c1fd2457639ee6efc467a8765dbd6ce8144c8aa",
+        "0x1375ec5ed91b27697f014e467f14a94cef74f940",
+        "0x0527b7ebbf49dc28bc7a3eed5e58ec4d97058e7b",
+        "0x4972619262c7522b0a202fe4017d82756c57716c"
+      ],
+      "params": {
+        "asset": "USDT",
+        "tx_count": 4,
+        "unique_recipients": 4,
+        "window_seconds": 900,
+        "total_amount": "200"
+      },
+      "score_contribution": 30,
+      "rule_version": "0.1.0",
+      "provisional": true
+    }
+  ]
+}

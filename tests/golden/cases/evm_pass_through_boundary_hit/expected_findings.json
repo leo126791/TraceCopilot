@@ -1,0 +1,29 @@
+{
+  "risk_score": 25,
+  "findings": [
+    {
+      "pattern": "pass_through",
+      "tx_hashes": [
+        "0x2304533cdf03b270896f23deaf708125e777cc848ed1c034009382bdac6e382b",
+        "0xb56573e1cac687474a3d90e66a869abc6f4813fa0e08d5c25635cdd8e0ce9745"
+      ],
+      "addresses": [
+        "0x8b57be67ddd45ff84679cadf40a0092d95136ca8",
+        "0x294c5870ebb8c76ee3ccea1d9519e61fdbb330b8",
+        "0x62150382a182249da002a3da14c96ace623780b3"
+      ],
+      "params": {
+        "asset": "USDT",
+        "in_tx_count": 1,
+        "out_tx_count": 1,
+        "total_in": "1000",
+        "total_out": "800",
+        "out_to_in_ratio_pct": 80,
+        "window_seconds": 1800
+      },
+      "score_contribution": 25,
+      "rule_version": "0.1.0",
+      "provisional": true
+    }
+  ]
+}

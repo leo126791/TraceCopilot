@@ -1,0 +1,31 @@
+{
+  "risk_score": 25,
+  "findings": [
+    {
+      "pattern": "rapid_aggregation",
+      "tx_hashes": [
+        "0x77e57cd8f698d6752b67303eacaf2fc43d092b7089e5b7849d38d05eed211841",
+        "0x296d1e99418ba6ac7e40faf09af91232f157afa94cfa3a07dcce1dd3a28ce7d2",
+        "0xe2b9e230529a2ce322e2a76e830d45adec0a7cd0f01a70f6d40dbb6cbbe58327",
+        "0xdd90cfd0b8f5ba594074185f947f162c92e60cc46c59dee7f499050382e10b1c"
+      ],
+      "addresses": [
+        "0x5cd250520397297ec2fa06cd2596931f3b5b70cd",
+        "0x1eabb4b1ab1f2a83f7789fa20b686afb42326ebf",
+        "0x97541034ffab889bdebeff90319ab37e3d326e74",
+        "0x196311b30c9595c9e304ccb5f66a4862eba67453",
+        "0x8fdec2e709554ff6fc1417802552df416b4cfd88"
+      ],
+      "params": {
+        "asset": "USDT",
+        "tx_count": 4,
+        "unique_senders": 4,
+        "window_seconds": 1440,
+        "total_amount": "1200"
+      },
+      "score_contribution": 25,
+      "rule_version": "0.1.0",
+      "provisional": true
+    }
+  ]
+}
