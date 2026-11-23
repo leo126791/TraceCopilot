@@ -1,0 +1,302 @@
+"""Etherscan API V2 ingestion client (ETH native + ERC-20 transfers)."""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+from datetime import UTC, datetime
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+from tracecopilot.config import DataSourceConfig
+from tracecopilot.domain import CaseBundle, Chain, Coverage, EvmTransfer, Provenance
+from tracecopilot.ingest.addresses import normalize_eth_address
+from tracecopilot.ingest.errors import (
+    IngestError,
+    QuotaExhaustedError,
+    RateLimitError,
+    UpstreamAPIError,
+)
+from tracecopilot.ingest.http import RetryingHttpClient, save_raw_payload
+
+_SAFE_SYMBOL_RE = re.compile(r"[A-Za-z0-9 ._\-]{1,32}")
+_INVALID_ASSET_PLACEHOLDER = "<invalid-token-name>"
+_QUOTA_MARKERS = ("daily limit", "quota", "exhausted", "free tier", "credit")
+_RATE_LIMIT_MARKERS = ("rate limit", "max calls per sec")
+_EMPTY_MARKERS = ("no transactions found", "no records found")
+
+
+def _sanitize_asset_symbol(raw: str) -> str:
+    normalized = unicodedata.normalize("NFKC", raw.strip())
+    return normalized if _SAFE_SYMBOL_RE.fullmatch(normalized) else _INVALID_ASSET_PLACEHOLDER
+
+
+def _parse_decimal_amount(amount_raw: str, decimals: int) -> Decimal:
+    return Decimal(amount_raw) / (Decimal(10) ** decimals)
+
+
+def _validate_etherscan_envelope(payload: Any) -> list[dict[str, Any]]:
+    if not isinstance(payload, dict):
+        msg = "Unexpected Etherscan response shape (expected JSON object)."
+        raise UpstreamAPIError(msg)
+
+    status = str(payload.get("status", ""))
+    message = str(payload.get("message", ""))
+    result = payload.get("result")
+
+    if status == "1":
+        if not isinstance(result, list):
+            msg = "Unexpected Etherscan result shape (expected list)."
+            raise UpstreamAPIError(msg)
+        return [item for item in result if isinstance(item, dict)]
+
+    # status == "0" can mean EITHER empty result OR an error (see references/data-sources.md §1).
+    msg_lower = message.lower()
+    if any(marker in msg_lower for marker in _EMPTY_MARKERS) or result == []:
+        return []
+
+    detail = f"{message} {result}".lower()
+    if any(marker in detail for marker in _RATE_LIMIT_MARKERS):
+        msg = "Etherscan API rate limit reached."
+        raise RateLimitError(msg)
+    if any(marker in detail for marker in _QUOTA_MARKERS):
+        msg = "資料來源額度用盡（Etherscan API）。"
+        raise QuotaExhaustedError(msg)
+
+    msg = f"Etherscan API returned error status: {message or 'NOTOK'}."
+    raise UpstreamAPIError(msg)
+
+
+def _normalize_native_tx(item: dict[str, Any], provenance: Provenance) -> EvmTransfer:
+    tx_hash = str(item["hash"]).strip().lower()
+    from_addr = str(item["from"]).strip().lower()
+    raw_to = str(item.get("to") or "").strip().lower()
+    to_addr = raw_to if raw_to else None
+    amount_raw = str(item.get("value", "0")).strip() or "0"
+    block_time = datetime.fromtimestamp(int(str(item["timeStamp"])), tz=UTC)
+    return EvmTransfer(
+        tx_hash=tx_hash,
+        log_index=None,
+        block_time=block_time,
+        from_addr=from_addr,
+        to_addr=to_addr,
+        asset_symbol="ETH",
+        asset_contract=None,
+        decimals=18,
+        amount_raw=amount_raw,
+        amount=_parse_decimal_amount(amount_raw, 18),
+        provenance=provenance,
+    )
+
+
+def _normalize_erc20_tx(
+    item: dict[str, Any],
+    provenance: Provenance,
+    fallback_idx: int,
+) -> EvmTransfer:
+    tx_hash = str(item["hash"]).strip().lower()
+    from_addr = str(item["from"]).strip().lower()
+    raw_to = str(item.get("to") or "").strip().lower()
+    to_addr = raw_to if raw_to else None
+    raw_contract = str(item.get("contractAddress") or "").strip().lower()
+    asset_contract = raw_contract if raw_contract else None
+    raw_log = item.get("logIndex")
+    log_index = int(str(raw_log)) if raw_log not in (None, "") else fallback_idx
+    raw_decimals = str(item.get("tokenDecimal") or "0").strip()
+    decimals = int(raw_decimals) if raw_decimals.isdigit() else 0
+    amount_raw = str(item.get("value", "0")).strip() or "0"
+    symbol = _sanitize_asset_symbol(str(item.get("tokenSymbol") or ""))
+    block_time = datetime.fromtimestamp(int(str(item["timeStamp"])), tz=UTC)
+    return EvmTransfer(
+        tx_hash=tx_hash,
+        log_index=log_index,
+        block_time=block_time,
+        from_addr=from_addr,
+        to_addr=to_addr,
+        asset_symbol=symbol,
+        asset_contract=asset_contract,
+        decimals=decimals,
+        amount_raw=amount_raw,
+        amount=_parse_decimal_amount(amount_raw, decimals),
+        provenance=provenance,
+    )
+
+
+class EtherscanClient:
+    """Etherscan API V2 client fetching and normalizing native ETH and ERC-20 transfers."""
+
+    def __init__(
+        self,
+        cfg: DataSourceConfig,
+        *,
+        data_dir: Path = Path("data"),
+        http_client: RetryingHttpClient | None = None,
+        retry_wait_s: float = 0.5,
+    ) -> None:
+        self._cfg = cfg
+        self._data_dir = data_dir
+        self._http = (
+            http_client
+            if http_client is not None
+            else RetryingHttpClient(
+                rps=cfg.etherscan_rps,
+                timeout_s=cfg.http_timeout_s,
+                max_retries=cfg.http_max_retries,
+                retry_wait_s=retry_wait_s,
+            )
+        )
+
+    def _fetch_action(
+        self,
+        *,
+        action: str,
+        address: str,
+        api_key: str,
+        limit: int,
+    ) -> tuple[list[EvmTransfer], bool]:
+        source_api = f"etherscan_v2:{action}"
+        transfers: list[EvmTransfer] = []
+        complete = True
+        page = 1
+        page_size = min(limit, 100)
+
+        while len(transfers) < limit:
+            params: dict[str, str | int] = {
+                "chainid": self._cfg.etherscan_chain_id,
+                "module": "account",
+                "action": action,
+                "address": address,
+                "page": page,
+                "offset": page_size,
+                "sort": "desc",
+                "apikey": api_key,
+            }
+            raw_holder: list[Any] = []
+
+            def _validate_and_capture(
+                data: Any, _holder: list[Any] = raw_holder
+            ) -> list[dict[str, Any]]:
+                rows = _validate_etherscan_envelope(data)
+                _holder.clear()
+                _holder.append(data)
+                return rows
+
+            rows: list[dict[str, Any]] = self._http.get_json(
+                self._cfg.etherscan_base_url,
+                params=params,
+                validate_json=_validate_and_capture,
+            )
+            raw_ref, fetched_at = save_raw_payload(
+                self._data_dir,
+                source_api,
+                raw_holder[0] if raw_holder else rows,
+            )
+            prov = Provenance(source_api=source_api, fetched_at=fetched_at, raw_ref=raw_ref)
+
+            if not rows:
+                break
+            for idx, item in enumerate(rows):
+                if action == "txlist":
+                    transfers.append(_normalize_native_tx(item, prov))
+                else:
+                    transfers.append(_normalize_erc20_tx(item, prov, fallback_idx=idx))
+
+            if len(rows) < page_size:
+                break
+            if len(transfers) >= limit:
+                complete = False
+                break
+            page += 1
+
+        return transfers, complete
+
+    def fetch_case(
+        self,
+        address: str,
+        *,
+        limit: int = 50,
+        case_id: str | None = None,
+        filter_zero_value: bool = True,
+    ) -> CaseBundle:
+        """Fetch recent ETH and ERC-20 transfers for ``address`` as a ``CaseBundle``."""
+        normalized_addr = normalize_eth_address(address)
+        api_key = self._cfg.require_etherscan_api_key()
+
+        notes: list[str] = []
+        complete = True
+        collected: list[EvmTransfer] = []
+        txlist_ok = False
+
+        try:
+            native_txs, native_complete = self._fetch_action(
+                action="txlist",
+                address=normalized_addr,
+                api_key=api_key,
+                limit=limit,
+            )
+            txlist_ok = True
+            collected.extend(native_txs)
+            if not native_complete:
+                complete = False
+                notes.append("etherscan txlist reached page limit")
+        except IngestError:
+            raise
+
+        try:
+            erc20_txs, erc20_complete = self._fetch_action(
+                action="tokentx",
+                address=normalized_addr,
+                api_key=api_key,
+                limit=limit,
+            )
+            collected.extend(erc20_txs)
+            if not erc20_complete:
+                complete = False
+                notes.append("etherscan tokentx reached page limit")
+        except IngestError as exc:
+            if not txlist_ok or not collected:
+                raise
+            complete = False
+            notes.append(f"partial data: etherscan tokentx failed ({type(exc).__name__})")
+
+        # Deduplicate by (tx_hash, log_index) per references/data-sources.md §1.
+        deduped: dict[tuple[str, int | None], EvmTransfer] = {}
+        for tx in collected:
+            key = (tx.tx_hash, tx.log_index)
+            if key not in deduped:
+                deduped[key] = tx
+
+        merged = list(deduped.values())
+
+        if filter_zero_value:
+            nonzero = [t for t in merged if t.amount > 0]
+            filtered_count = len(merged) - len(nonzero)
+            if filtered_count > 0:
+                notes.append(f"filtered {filtered_count} zero-value transfer(s)")
+            merged = nonzero
+
+        merged.sort(
+            key=lambda t: (t.block_time, t.tx_hash, t.log_index if t.log_index is not None else -1),
+            reverse=True,
+        )
+        if len(merged) > limit:
+            merged = merged[:limit]
+            complete = False
+            notes.append(f"merged transfers truncated to limit={limit}")
+
+        times = [t.block_time for t in merged]
+        return CaseBundle(
+            case_id=case_id or f"eth-{normalized_addr[2:10]}",
+            chain=Chain.ETHEREUM,
+            target_address=normalized_addr,
+            transactions=list(merged),
+            coverage=Coverage(
+                requested=limit,
+                returned=len(merged),
+                complete=complete,
+                oldest=min(times) if times else None,
+                newest=max(times) if times else None,
+                notes=notes,
+            ),
+        )
