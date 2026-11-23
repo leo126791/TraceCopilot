@@ -1,0 +1,177 @@
+"""End-to-end investigation pipeline orchestrator with graceful degradation."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from enum import Enum
+from pathlib import Path
+from typing import Any, Literal
+
+from tracecopilot.config import AppConfig, ConfigError
+from tracecopilot.detect import run_detectors
+from tracecopilot.domain import (
+    CaseBundle,
+    Chain,
+    Finding,
+    GroundingReport,
+    LLMExplanation,
+    PipelineResult,
+    PipelineStatus,
+)
+from tracecopilot.graph import export_graph_html
+from tracecopilot.grounding import verify_explanation
+from tracecopilot.ingest import IngestError, ingest_address
+from tracecopilot.llm import (
+    LLMClient,
+    LLMOutputInvalid,
+    LLMUnavailable,
+    create_llm_client,
+    explain_case,
+)
+from tracecopilot.pipeline.storage import save_case_result
+from tracecopilot.report import DEFAULT_TYPOLOGY_PATH, export_report_pdf
+
+
+class _Sentinel(Enum):
+    UNSET = "UNSET"
+
+
+_UNSET: Literal[_Sentinel.UNSET] = _Sentinel.UNSET
+
+GraphExporter = Callable[[CaseBundle, list[Finding], Path], tuple[Path, Any]]
+PdfExporter = Callable[..., Path]
+
+
+def run_investigation(
+    chain: Chain,
+    address: str,
+    cfg: AppConfig,
+    *,
+    limit: int = 50,
+    case_id: str | None = None,
+    llm_client: LLMClient | None | Literal[_Sentinel.UNSET] = _UNSET,
+    graph_exporter: GraphExporter | None = None,
+    pdf_exporter: PdfExporter | None = None,
+    typology_path: Path = DEFAULT_TYPOLOGY_PATH,
+    persist_case: bool = True,
+    retry_wait_s: float = 0.5,
+) -> PipelineResult:
+    """Execute ingest -> detect -> llm -> grounding -> graph -> report with degradation."""
+    warnings: list[str] = []
+    degraded = False
+
+    # Stage 1: Ingest
+    try:
+        bundle = ingest_address(
+            chain,
+            address,
+            cfg.data_sources,
+            data_dir=cfg.data_dir,
+            limit=limit,
+            case_id=case_id,
+            retry_wait_s=retry_wait_s,
+        )
+    except (ConfigError, IngestError) as exc:
+        warnings.append(f"資料擷取失敗：{exc}")
+        return PipelineResult(status="failed", warnings=warnings)
+
+    if not bundle.coverage.complete:
+        degraded = True
+        warnings.append("資料涵蓋範圍不完整（complete=False），請專責人員留意未涵蓋之交易區段。")
+
+    # Stage 2: Deterministic Rule Detection
+    findings, risk_score = run_detectors(bundle, cfg.rules)
+
+    # Stage 3 & 4: Optional LLM Explanation + Mandatory Deterministic Grounding
+    explanation: LLMExplanation | None = None
+    grounding: GroundingReport | None = None
+
+    resolved_llm: LLMClient | None
+    if llm_client is _UNSET:
+        try:
+            resolved_llm = create_llm_client(cfg.llm, data_dir=cfg.data_dir)
+        except ConfigError as exc:
+            degraded = True
+            resolved_llm = None
+            warnings.append(f"LLM 解釋不可用，以下為規則偵測結果（設定錯誤：{exc}）。")
+    else:
+        resolved_llm = llm_client
+
+    if resolved_llm is None:
+        if cfg.llm.provider == "none" and llm_client is _UNSET:
+            warnings.append("未使用 LLM 解釋（LLM_PROVIDER=none），以下為規則偵測結果。")
+    else:
+        try:
+            llm_res, truncated = explain_case(
+                resolved_llm,
+                bundle,
+                findings,
+                max_input_items=cfg.llm.max_input_items,
+                max_output_tokens=cfg.llm.max_output_tokens,
+                timeout_s=cfg.llm.timeout_s,
+            )
+            explanation = llm_res.parsed
+            if truncated:
+                degraded = True
+                warnings.append(
+                    f"送入 LLM 之交易筆數超過上限（{cfg.llm.max_input_items} 筆）已截斷。"
+                )
+            grounding = verify_explanation(bundle, explanation)
+            if not grounding.all_verified:
+                degraded = True
+                warnings.append(
+                    "部分或全部 LLM 紅旗未通過確定性證據核對，已標示「待人工複核」並列入待確認事項。"
+                )
+        except (LLMUnavailable, LLMOutputInvalid) as exc:
+            degraded = True
+            explanation = None
+            grounding = None
+            warnings.append(f"LLM 解釋不可用，以下為規則偵測結果（{type(exc).__name__}）。")
+
+    # Stage 5: Graph Export
+    graph_html_path: str | None = None
+    graph_out = cfg.data_dir / "graphs" / f"{bundle.case_id}.html"
+    run_graph: GraphExporter = graph_exporter if graph_exporter is not None else export_graph_html
+    try:
+        written_graph, _meta = run_graph(bundle, findings, graph_out)
+        graph_html_path = str(written_graph)
+    except Exception as exc:
+        degraded = True
+        warnings.append(f"資金流向圖譜產生失敗，其餘結果照常顯示（{type(exc).__name__}）。")
+
+    # Stage 6: Draft STR PDF Report Export
+    report_pdf_path: str | None = None
+    pdf_out = cfg.data_dir / "reports" / f"{bundle.case_id}.pdf"
+    run_pdf: PdfExporter = pdf_exporter if pdf_exporter is not None else export_report_pdf
+    try:
+        written_pdf = run_pdf(
+            bundle=bundle,
+            findings=findings,
+            risk_score=risk_score,
+            output_path=pdf_out,
+            explanation=explanation,
+            grounding=grounding,
+            typology_path=typology_path,
+        )
+        report_pdf_path = str(written_pdf)
+    except Exception as exc:
+        degraded = True
+        warnings.append(f"STR 初審草稿 PDF 產生失敗，其餘結果照常顯示（{type(exc).__name__}）。")
+
+    status: PipelineStatus = "degraded" if degraded else "ok"
+    result = PipelineResult(
+        status=status,
+        warnings=warnings,
+        bundle=bundle,
+        findings=findings,
+        risk_score=risk_score,
+        explanation=explanation,
+        grounding=grounding,
+        graph_html_path=graph_html_path,
+        report_pdf_path=report_pdf_path,
+    )
+
+    if persist_case:
+        save_case_result(result, cfg.data_dir)
+
+    return result

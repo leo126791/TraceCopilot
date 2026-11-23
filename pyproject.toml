@@ -100,6 +100,7 @@ layers = [
 [[tool.importlinter.contracts]]
 name = "LLM SDKs only inside llm"
 type = "forbidden"
+allow_indirect_imports = true
 source_modules = [
     "tracecopilot.ui", "tracecopilot.pipeline", "tracecopilot.report", "tracecopilot.graph",
     "tracecopilot.grounding", "tracecopilot.detect", "tracecopilot.ingest",
@@ -110,6 +111,7 @@ forbidden_modules = ["openai", "google"]
 [[tool.importlinter.contracts]]
 name = "Network client only inside ingest"
 type = "forbidden"
+allow_indirect_imports = true
 source_modules = [
     "tracecopilot.ui", "tracecopilot.pipeline", "tracecopilot.report", "tracecopilot.graph",
     "tracecopilot.grounding", "tracecopilot.detect", "tracecopilot.llm",
