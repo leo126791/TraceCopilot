@@ -34,11 +34,14 @@ from tracecopilot.ui import (
     app as ui_app,
 )
 from tracecopilot.ui import (
+    build_address_summary_rows,
     build_findings_rows,
     build_llm_display_sections,
+    build_node_details_map,
     build_transactions_rows,
     build_ui_env,
     format_coverage_summary,
+    inject_graph_node_inspector,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -188,6 +191,7 @@ class _FakeStreamlit:
         llm_key_input: str = "",
         clicked_buttons: set[str] | None = None,
         selected_saved_file: str | None = None,
+        selected_address_row: int | None = None,
     ) -> None:
         self.session_state: dict[str, Any] = {}
         self.sidebar = self
@@ -198,8 +202,10 @@ class _FakeStreamlit:
         self._llm_key_input = llm_key_input
         self._clicked = clicked_buttons or set()
         self._selected_saved = selected_saved_file
+        self._selected_address_row = selected_address_row
 
         self.texts: list[str] = []
+        self.codes: list[str] = []
         self.errors: list[str] = []
         self.warnings: list[str] = []
         self.infos: list[str] = []
@@ -210,6 +216,7 @@ class _FakeStreamlit:
         self.text_inputs: list[tuple[str, dict[str, Any]]] = []
         self.downloads: list[tuple[str, bytes, str]] = []
         self.dataframes: list[Any] = []
+        self.rerun_count = 0
 
     def __enter__(self) -> _FakeStreamlit:
         return self
@@ -231,6 +238,19 @@ class _FakeStreamlit:
 
     def write(self, text: Any) -> None:
         self.texts.append(str(text))
+
+    def code(self, text: str, **_kwargs: Any) -> None:
+        self.codes.append(text)
+        self.texts.append(text)
+
+    def rerun(self) -> None:
+        self.rerun_count += 1
+
+    def dialog(self, _title: str, **_kwargs: Any) -> Any:
+        def _decorator(fn: Any) -> Any:
+            return fn
+
+        return _decorator
 
     def caption(self, text: str) -> None:
         self.captions.append(text)
@@ -264,7 +284,7 @@ class _FakeStreamlit:
     def tabs(self, labels: list[str]) -> list[_DummyContext]:
         return [_DummyContext() for _ in labels]
 
-    def selectbox(self, label: str, options: list[str]) -> str:
+    def selectbox(self, label: str, options: list[str], **_kwargs: Any) -> str:
         self.selectboxes.append((label, list(options)))
         if "區塊鏈" in label:
             return self._chain_choice
@@ -280,6 +300,9 @@ class _FakeStreamlit:
             return self._etherscan_key_input
         if "LLM" in label:
             return self._llm_key_input
+        key = kwargs.get("key")
+        if isinstance(key, str) and key in self.session_state:
+            return str(self.session_state[key])
         return self._address_input
 
     def slider(self, _label: str, **_kwargs: Any) -> int:
@@ -288,8 +311,12 @@ class _FakeStreamlit:
     def button(self, label: str, **_kwargs: Any) -> bool:
         return label in self._clicked
 
-    def dataframe(self, data: Any, **_kwargs: Any) -> None:
+    def dataframe(self, data: Any, **kwargs: Any) -> Any:
         self.dataframes.append(data)
+        if kwargs.get("on_select") == "rerun":
+            rows = [self._selected_address_row] if self._selected_address_row is not None else []
+            return SimpleNamespace(selection=SimpleNamespace(rows=rows))
+        return None
 
     def download_button(self, *, label: str, data: bytes, file_name: str, **_kwargs: Any) -> bool:
         self.downloads.append((label, data, file_name))
@@ -564,3 +591,107 @@ def test_app_requires_user_supplied_api_keys_and_never_uses_env_fallback(
     llm_input_kw = next(kw for lbl, kw in fake_st_llm_err.text_inputs if "LLM" in lbl)
     assert llm_input_kw.get("type") == "password"
     assert any("設定驗證失敗" in msg for msg in fake_st_llm_err.errors)
+
+
+def test_node_details_map_and_graph_inspector_injection() -> None:
+    res = _sample_evm_result()
+    assert res.bundle is not None
+    details = build_node_details_map(res.bundle, res.findings)
+
+    assert TARGET_ETH in details
+    assert PEER_ETH in details
+    assert details[TARGET_ETH].investigable is True
+    assert details[TARGET_ETH].role == "目標查詢地址"
+    assert details[TARGET_ETH].outbound_count == 1
+    assert details[TARGET_ETH].outbound_totals == ("2.5 USDT",)
+    assert details[PEER_ETH].role == "涉入疑似態樣地址"
+    assert details[PEER_ETH].inbound_totals == ("2.5 USDT",)
+    assert details[PEER_ETH].patterns == ("smurfing",)
+
+    rows = build_address_summary_rows(details)
+    assert [r["地址"] for r in rows] == [TARGET_ETH, PEER_ETH]
+
+    # BTC UTXO details include tx hub (non-investigable) and real BTC addresses (investigable).
+    btc_bundle = CaseBundle(
+        case_id="case-btc-detail",
+        chain=Chain.BITCOIN,
+        target_address=BTC_TARGET,
+        transactions=[
+            BtcTransaction(
+                tx_hash="b" * 64,
+                confirmed=True,
+                block_time=T0,
+                inputs=[BtcLeg(index=0, address=BTC_TARGET, value_sat=100_000)],
+                outputs=[
+                    BtcLeg(index=0, address="3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy", value_sat=90_000),
+                    BtcLeg(index=1, address=None, value_sat=0),
+                ],
+                provenance=_prov("blockstream_esplora:address_txs"),
+            )
+        ],
+        coverage=Coverage(requested=25, returned=1, complete=True, oldest=T0, newest=T0, notes=[]),
+    )
+    btc_details = build_node_details_map(btc_bundle, [])
+    assert btc_details[BTC_TARGET].investigable is True
+    assert btc_details[BTC_TARGET].outbound_totals == ("100000 sat",)
+    assert btc_details["tx:" + "b" * 64].investigable is False
+    assert btc_details["<non-standard-script>"].investigable is False
+
+    # Inspector injection escapes HTML/script tags safely and includes "調查此地址".
+    base_html = (
+        "<html><body><div id='mynetwork'></div><script>var network = {};</script></body></html>"
+    )
+    enhanced = inject_graph_node_inspector(base_html, details)
+    assert "調查此地址" in enhanced
+    assert "tc-node-inspector" in enhanced
+    assert "innerHTML" not in enhanced
+
+
+def test_selecting_address_opens_detail_dialog_and_triggers_investigation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    res = _sample_evm_result()
+    cfg = AppConfig(
+        data_sources=DataSourceConfig(),
+        llm=LLMConfig(provider="none"),
+        rules=RuleConfig(),
+        data_dir=tmp_path,
+    )
+    investigated: list[tuple[Chain, str]] = []
+
+    def _fake_run(
+        chain: Chain,
+        address: str,
+        _run_cfg: AppConfig,
+        *,
+        limit: int = 50,
+    ) -> PipelineResult:
+        investigated.append((chain, address))
+        return res
+
+    # Step 1: Select row 1 (PEER_ETH) and click "調查此地址" inside the detail popup dialog.
+    fake_st = _FakeStreamlit(
+        chain_choice="Ethereum",
+        etherscan_key_input="user-eth-session-val",
+        clicked_buttons={"調查此地址"},
+        selected_address_row=1,
+    )
+    fake_st.session_state["pipeline_result"] = res
+
+    monkeypatch.setattr(ui_app, "st", fake_st)
+    monkeypatch.setattr(ui_app, "load_base_config", lambda: cfg)
+    monkeypatch.setattr(ui_app, "run_investigation", _fake_run)
+
+    ui_app.main()
+    # Dialog rendered PEER_ETH details and queued investigation + rerun!
+    assert PEER_ETH in fake_st.codes
+    assert fake_st.session_state.get("pending_investigate_address") == PEER_ETH
+    assert fake_st.rerun_count == 1
+
+    # Step 2: Next rerun picks up pending_investigate_address and executes run_investigation!
+    fake_st._selected_address_row = None
+    fake_st._clicked = set()
+    ui_app.main()
+    assert investigated == [(Chain.ETHEREUM, PEER_ETH)]
+    assert "pending_investigate_address" not in fake_st.session_state

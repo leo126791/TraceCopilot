@@ -20,17 +20,22 @@ from tracecopilot.domain import Chain, PipelineResult
 from tracecopilot.pipeline import list_saved_cases, load_case_result, run_investigation
 from tracecopilot.report import FIXED_FOOTER_DISCLAIMER
 from tracecopilot.ui.viewmodels import (
+    NodeDetailView,
+    build_address_summary_rows,
     build_findings_rows,
     build_llm_display_sections,
+    build_node_details_map,
     build_transactions_rows,
     build_ui_env,
     format_coverage_summary,
+    inject_graph_node_inspector,
 )
 
 _CHAIN_OPTIONS: dict[str, Chain] = {
     "Ethereum": Chain.ETHEREUM,
     "Bitcoin": Chain.BITCOIN,
 }
+_CHAIN_LABELS: dict[Chain, str] = {v: k for k, v in _CHAIN_OPTIONS.items()}
 _LLM_PROVIDER_OPTIONS: tuple[str, ...] = ("none", "gemini", "openai")
 _NON_SECRET_ENV_KEYS: tuple[str, ...] = (
     "ETHERSCAN_BASE_URL",
@@ -52,6 +57,82 @@ def load_base_config() -> AppConfig:
     non_secret_env["LLM_PROVIDER"] = "none"
     non_secret_env["LLM_API_KEY"] = ""
     return load_config(env=non_secret_env)
+
+
+def _open_address_detail_dialog(detail: NodeDetailView, chain: Chain) -> None:
+    @st.dialog("地址詳細資料", width="large")
+    def _dialog() -> None:
+        st.caption(f"角色：{detail.role}")
+        st.code(detail.node_id, language=None)
+
+        c1, c2, c3 = st.columns(3)
+        c1.metric("涉及交易筆數", detail.tx_count)
+        c2.metric("轉入筆數", detail.inbound_count)
+        c3.metric("轉出筆數", detail.outbound_count)
+
+        st.write(f"**轉入合計**：{'、'.join(detail.inbound_totals) or '無'}")
+        st.write(f"**轉出合計**：{'、'.join(detail.outbound_totals) or '無'}")
+        st.write(f"**涉入疑似態樣**：{'、'.join(detail.patterns) or '無'}")
+        st.caption(f"時間區間（UTC+8）：{detail.first_seen_taipei} ～ {detail.last_seen_taipei}")
+
+        if detail.related_txs:
+            st.subheader("關聯交易明細")
+            st.dataframe(
+                pd.DataFrame(list(detail.related_txs)),
+                use_container_width=True,
+                hide_index=True,
+            )
+
+        st.divider()
+        if detail.investigable and st.button(
+            "調查此地址",
+            type="primary",
+            use_container_width=True,
+            key=f"investigate_btn_{detail.node_id}",
+        ):
+            st.session_state["pending_investigate_address"] = detail.node_id
+            st.session_state["pending_investigate_chain"] = chain
+            st.rerun()
+
+    _dialog()
+
+
+def _execute_investigation(
+    *,
+    base_cfg: AppConfig,
+    selected_chain: Chain,
+    address: str,
+    limit: int,
+    etherscan_api_key: str,
+    llm_provider: str,
+    llm_api_key: str,
+) -> None:
+    if not address.strip():
+        st.error("請輸入有效的以太坊或比特幣地址。")
+        return
+    if selected_chain == Chain.ETHEREUM and not etherscan_api_key.strip():
+        st.error("查詢 Ethereum 須先於上方輸入您自己的 Etherscan API Key。")
+        return
+    try:
+        runtime_cfg = load_config(
+            env=build_ui_env(
+                base_cfg=base_cfg,
+                etherscan_api_key=etherscan_api_key,
+                llm_provider=llm_provider,
+                llm_api_key=llm_api_key,
+            )
+        )
+    except ConfigError as exc:
+        st.error(f"API 或模型設定驗證失敗：{exc}")
+        return
+
+    with st.spinner("正在擷取交易並執行規則偵測與證據核對..."):
+        st.session_state["pipeline_result"] = run_investigation(
+            selected_chain,
+            address.strip(),
+            runtime_cfg,
+            limit=limit,
+        )
 
 
 def _render_result(result: PipelineResult) -> None:
@@ -123,16 +204,45 @@ def _render_result(result: PipelineResult) -> None:
 
     with tab_graph:
         st.subheader("資金流向圖譜")
+        st.caption(
+            "點擊圖譜中任一節點，或點擊下方「關聯地址清單」任一列，即可跳出詳細資料視窗並選擇「調查此地址」。"
+        )
         if bundle.chain == Chain.BITCOIN:
             st.info(
                 "比特幣（UTXO）圖譜採交易中繼節點二分圖（utxo_tx_hub），虛線均為「UTXO 關聯邊（推導檢視）」，"
                 "保留多輸入／多輸出結構，非一對一直接付款配對。"
             )
+        node_details = build_node_details_map(bundle, result.findings)
         if result.graph_html_path and Path(result.graph_html_path).is_file():
-            graph_html = Path(result.graph_html_path).read_text(encoding="utf-8")
-            components.html(graph_html, height=660, scrolling=True)
+            raw_graph_html = Path(result.graph_html_path).read_text(encoding="utf-8")
+            interactive_html = inject_graph_node_inspector(raw_graph_html, node_details)
+            components.html(interactive_html, height=660, scrolling=True)
         else:
             st.warning("資金流向圖譜不可用，其餘檢測結果仍可正常檢視。")
+
+        addr_rows = build_address_summary_rows(node_details)
+        if addr_rows:
+            st.subheader("關聯地址清單（點擊任一列開啟詳細資料彈窗）")
+            selection_event = st.dataframe(
+                pd.DataFrame(addr_rows),
+                use_container_width=True,
+                hide_index=True,
+                on_select="rerun",
+                selection_mode="single-row",
+                key=f"addr_select_{bundle.case_id}",
+            )
+            selected_rows = (
+                list(selection_event.selection.rows)
+                if selection_event is not None and hasattr(selection_event, "selection")
+                else []
+            )
+            if selected_rows:
+                row_idx = int(selected_rows[0])
+                if 0 <= row_idx < len(addr_rows):
+                    chosen_addr = str(addr_rows[row_idx]["地址"])
+                    chosen_detail = node_details.get(chosen_addr)
+                    if chosen_detail is not None:
+                        _open_address_detail_dialog(chosen_detail, bundle.chain)
 
     with tab_txs:
         st.subheader("正規化交易佐證明細（UTC+8）")
@@ -163,6 +273,13 @@ def _render_result(result: PipelineResult) -> None:
 
 
 def _render_sidebar(base_cfg: AppConfig) -> None:
+    pending_addr = st.session_state.pop("pending_investigate_address", None)
+    pending_chain = st.session_state.pop("pending_investigate_chain", None)
+    if isinstance(pending_addr, str) and pending_addr.strip():
+        st.session_state["target_address_input"] = pending_addr.strip()
+    if isinstance(pending_chain, Chain):
+        st.session_state["selected_chain_label"] = _CHAIN_LABELS[pending_chain]
+
     with st.sidebar:
         st.header("API 金鑰設定（僅限本次工作階段）")
         st.caption(
@@ -172,49 +289,58 @@ def _render_sidebar(base_cfg: AppConfig) -> None:
             "Etherscan API Key（查詢 Ethereum 必填）",
             type="password",
             placeholder="請輸入您自己的 Etherscan V2 API Key",
+            key="etherscan_api_key_input",
         )
-        llm_provider = st.selectbox("LLM 輔助解釋提供者", list(_LLM_PROVIDER_OPTIONS))
+        llm_provider = st.selectbox(
+            "LLM 輔助解釋提供者",
+            list(_LLM_PROVIDER_OPTIONS),
+            key="llm_provider_select",
+        )
         llm_api_key = ""
         if llm_provider != "none":
             llm_api_key = st.text_input(
                 "LLM API Key（啟用 LLM 必填）",
                 type="password",
                 placeholder="請輸入對應之 LLM API Key",
+                key="llm_api_key_input",
             )
             st.caption("提醒：啟用前須先於 config/models.toml 填入已查證之 model 與 verified_on。")
 
         st.divider()
         st.header("查詢參數")
-        chain_label = st.selectbox("區塊鏈別（MVP）", list(_CHAIN_OPTIONS.keys()))
-        address = st.text_input("目標鏈上地址", placeholder="0x... 或 bc1q... / 1... / 3...")
+        chain_label = st.selectbox(
+            "區塊鏈別（MVP）",
+            list(_CHAIN_OPTIONS.keys()),
+            key="selected_chain_label",
+        )
+        address = st.text_input(
+            "目標鏈上地址",
+            placeholder="0x... 或 bc1q... / 1... / 3...",
+            key="target_address_input",
+        )
         limit = st.slider("擷取最近交易筆數上限", min_value=20, max_value=50, value=50)
 
-        if st.button("執行鏈上金流分析", type="primary"):
-            selected_chain = _CHAIN_OPTIONS[chain_label]
-            if not address.strip():
-                st.error("請輸入有效的以太坊或比特幣地址。")
-            elif selected_chain == Chain.ETHEREUM and not etherscan_api_key.strip():
-                st.error("查詢 Ethereum 須先於上方輸入您自己的 Etherscan API Key。")
-            else:
-                try:
-                    runtime_cfg = load_config(
-                        env=build_ui_env(
-                            base_cfg=base_cfg,
-                            etherscan_api_key=etherscan_api_key,
-                            llm_provider=llm_provider,
-                            llm_api_key=llm_api_key,
-                        )
-                    )
-                except ConfigError as exc:
-                    st.error(f"API 或模型設定驗證失敗：{exc}")
-                else:
-                    with st.spinner("正在擷取交易並執行規則偵測與證據核對..."):
-                        st.session_state["pipeline_result"] = run_investigation(
-                            selected_chain,
-                            address.strip(),
-                            runtime_cfg,
-                            limit=limit,
-                        )
+        should_run = st.button("執行鏈上金流分析", type="primary") or (
+            isinstance(pending_addr, str) and bool(pending_addr.strip())
+        )
+        if should_run:
+            selected_chain = (
+                pending_chain if isinstance(pending_chain, Chain) else _CHAIN_OPTIONS[chain_label]
+            )
+            target_addr = (
+                pending_addr.strip()
+                if isinstance(pending_addr, str) and pending_addr.strip()
+                else address
+            )
+            _execute_investigation(
+                base_cfg=base_cfg,
+                selected_chain=selected_chain,
+                address=target_addr,
+                limit=limit,
+                etherscan_api_key=etherscan_api_key,
+                llm_provider=llm_provider,
+                llm_api_key=llm_api_key,
+            )
 
         st.divider()
         st.subheader("本機已保存案件（data/cases/）")

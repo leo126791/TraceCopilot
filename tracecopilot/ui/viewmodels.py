@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import re
 import unicodedata
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 from tracecopilot.config import AppConfig
@@ -20,6 +22,27 @@ from tracecopilot.domain import (
 _TAIPEI_TZ = ZoneInfo("Asia/Taipei")
 _SAFE_SYMBOL_RE = re.compile(r"[A-Za-z0-9 ._\-]{1,32}")
 _INVALID_ASSET_PLACEHOLDER = "<invalid-token-name>"
+_NON_INVESTIGABLE_NODES: frozenset[str] = frozenset(
+    {"<contract-creation>", "<non-standard-script>"}
+)
+
+
+@dataclass(frozen=True)
+class NodeDetailView:
+    """Deterministic per-node detail summary for popup dialogs and graph inspector."""
+
+    node_id: str
+    investigable: bool
+    role: str
+    inbound_count: int
+    outbound_count: int
+    tx_count: int
+    inbound_totals: tuple[str, ...]
+    outbound_totals: tuple[str, ...]
+    patterns: tuple[str, ...]
+    first_seen_taipei: str
+    last_seen_taipei: str
+    related_txs: tuple[dict[str, str], ...]
 
 
 @dataclass(frozen=True)
@@ -241,3 +264,540 @@ def build_ui_env(
         "LLM_DEBUG_DUMP": "1" if base_cfg.llm.debug_dump else "0",
         "TRACECOPILOT_DATA_DIR": str(base_cfg.data_dir),
     }
+
+
+def _format_decimal_clean(value: Decimal) -> str:
+    if value == 0:
+        return "0"
+    rendered = format(value.normalize(), "f")
+    if "." in rendered:
+        rendered = rendered.rstrip("0").rstrip(".")
+    return rendered
+
+
+class _NodeAccumulator:
+    def __init__(self, node_id: str, *, role: str, investigable: bool) -> None:
+        self.node_id = node_id
+        self.role = role
+        self.investigable = investigable
+        self.inbound_count = 0
+        self.outbound_count = 0
+        self.tx_hashes: set[str] = set()
+        self.in_totals: dict[str, Decimal] = {}
+        self.out_totals: dict[str, Decimal] = {}
+        self.patterns: list[str] = []
+        self.times: list[datetime] = []
+        self.related_txs: list[dict[str, str]] = []
+
+    def add_pattern(self, pattern: str) -> None:
+        if pattern not in self.patterns:
+            self.patterns.append(pattern)
+
+    def record(
+        self,
+        *,
+        tx_hash: str,
+        block_time: datetime | None,
+        direction: str,
+        counterparty: str,
+        asset_label: str,
+        amount: Decimal,
+        amount_display: str,
+    ) -> None:
+        self.tx_hashes.add(tx_hash)
+        if block_time is not None:
+            self.times.append(block_time)
+        if direction == "轉入":
+            self.inbound_count += 1
+            self.in_totals[asset_label] = self.in_totals.get(asset_label, Decimal(0)) + amount
+        elif direction == "轉出":
+            self.outbound_count += 1
+            self.out_totals[asset_label] = self.out_totals.get(asset_label, Decimal(0)) + amount
+        self.related_txs.append(
+            {
+                "TxHash": tx_hash,
+                "時間（UTC+8）": format_time_taipei(block_time),
+                "方向": direction,
+                "對手方": counterparty,
+                "金額": amount_display,
+            }
+        )
+
+    def freeze(self) -> NodeDetailView:
+        in_totals = tuple(
+            f"{_format_decimal_clean(val)} {asset}" for asset, val in sorted(self.in_totals.items())
+        )
+        out_totals = tuple(
+            f"{_format_decimal_clean(val)} {asset}"
+            for asset, val in sorted(self.out_totals.items())
+        )
+        first_seen = format_time_taipei(min(self.times)) if self.times else "無"
+        last_seen = format_time_taipei(max(self.times)) if self.times else "無"
+        return NodeDetailView(
+            node_id=self.node_id,
+            investigable=self.investigable,
+            role=self.role,
+            inbound_count=self.inbound_count,
+            outbound_count=self.outbound_count,
+            tx_count=len(self.tx_hashes),
+            inbound_totals=in_totals,
+            outbound_totals=out_totals,
+            patterns=tuple(self.patterns),
+            first_seen_taipei=first_seen,
+            last_seen_taipei=last_seen,
+            related_txs=tuple(self.related_txs),
+        )
+
+
+def _node_key(address: str) -> str:
+    return address.lower() if address.startswith(("0x", "0X")) else address
+
+
+def build_node_details_map(
+    bundle: CaseBundle,
+    findings: list[Finding],
+) -> dict[str, NodeDetailView]:
+    """Compute deterministic per-node detail summaries from ``bundle`` and ``findings``."""
+    target_lower = bundle.target_address.lower()
+    flagged_addrs = {addr.lower() for f in findings for addr in f.addresses}
+    addr_patterns: dict[str, list[str]] = {}
+    tx_patterns: dict[str, list[str]] = {}
+    for finding in findings:
+        for addr in finding.addresses:
+            pats = addr_patterns.setdefault(addr.lower(), [])
+            if finding.pattern not in pats:
+                pats.append(finding.pattern)
+        for tx_hash in finding.tx_hashes:
+            pats = tx_patterns.setdefault(tx_hash.lower(), [])
+            if finding.pattern not in pats:
+                pats.append(finding.pattern)
+
+    acc: dict[str, _NodeAccumulator] = {}
+
+    def _get_addr(address: str) -> _NodeAccumulator:
+        key = _node_key(address)
+        if key in acc:
+            return acc[key]
+        low = address.lower()
+        if low == target_lower:
+            role = "目標查詢地址"
+        elif low in flagged_addrs:
+            role = "涉入疑似態樣地址"
+        else:
+            role = "關聯地址"
+        node = _NodeAccumulator(key, role=role, investigable=key not in _NON_INVESTIGABLE_NODES)
+        for pat in addr_patterns.get(low, ()):
+            node.add_pattern(pat)
+        acc[key] = node
+        return node
+
+    def _get_special(node_id: str, role: str) -> _NodeAccumulator:
+        if node_id not in acc:
+            acc[node_id] = _NodeAccumulator(node_id, role=role, investigable=False)
+        return acc[node_id]
+
+    _get_addr(bundle.target_address)
+
+    for tx in bundle.transactions:
+        if isinstance(tx, EvmTransfer):
+            safe_symbol = _sanitize_symbol(tx.asset_symbol)
+            amt_disp = f"{_format_decimal_clean(tx.amount)} {safe_symbol}"
+            src_node = _get_addr(tx.from_addr)
+            dst_label = _node_key(tx.to_addr) if tx.to_addr is not None else "<contract-creation>"
+            dst_node = (
+                _get_addr(tx.to_addr)
+                if tx.to_addr is not None
+                else _get_special("<contract-creation>", "合約建立目標")
+            )
+            src_node.record(
+                tx_hash=tx.tx_hash,
+                block_time=tx.block_time,
+                direction="轉出",
+                counterparty=dst_label,
+                asset_label=safe_symbol,
+                amount=tx.amount,
+                amount_display=amt_disp,
+            )
+            dst_node.record(
+                tx_hash=tx.tx_hash,
+                block_time=tx.block_time,
+                direction="轉入",
+                counterparty=src_node.node_id,
+                asset_label=safe_symbol,
+                amount=tx.amount,
+                amount_display=amt_disp,
+            )
+        elif isinstance(tx, BtcTransaction):
+            hub_id = f"tx:{tx.tx_hash}"
+            hub = _get_special(hub_id, "BTC 交易節點")
+            for pat in tx_patterns.get(tx.tx_hash.lower(), ()):
+                hub.add_pattern(pat)
+            for leg in tx.inputs:
+                node = (
+                    _get_addr(leg.address)
+                    if leg.address is not None
+                    else _get_special("<non-standard-script>", "非標準腳本")
+                )
+                sat_dec = Decimal(leg.value_sat)
+                node.record(
+                    tx_hash=tx.tx_hash,
+                    block_time=tx.block_time,
+                    direction="轉出",
+                    counterparty=hub_id,
+                    asset_label="sat",
+                    amount=sat_dec,
+                    amount_display=f"{leg.value_sat} sat",
+                )
+                hub.record(
+                    tx_hash=tx.tx_hash,
+                    block_time=tx.block_time,
+                    direction="轉入",
+                    counterparty=node.node_id,
+                    asset_label="sat",
+                    amount=sat_dec,
+                    amount_display=f"{leg.value_sat} sat",
+                )
+            for leg in tx.outputs:
+                node = (
+                    _get_addr(leg.address)
+                    if leg.address is not None
+                    else _get_special("<non-standard-script>", "非標準腳本")
+                )
+                sat_dec = Decimal(leg.value_sat)
+                node.record(
+                    tx_hash=tx.tx_hash,
+                    block_time=tx.block_time,
+                    direction="轉入",
+                    counterparty=hub_id,
+                    asset_label="sat",
+                    amount=sat_dec,
+                    amount_display=f"{leg.value_sat} sat",
+                )
+                hub.record(
+                    tx_hash=tx.tx_hash,
+                    block_time=tx.block_time,
+                    direction="轉出",
+                    counterparty=node.node_id,
+                    asset_label="sat",
+                    amount=sat_dec,
+                    amount_display=f"{leg.value_sat} sat",
+                )
+
+    return {k: v.freeze() for k, v in acc.items()}
+
+
+def build_address_summary_rows(
+    details_map: dict[str, NodeDetailView],
+) -> list[dict[str, str | int]]:
+    """Build sorted summary rows for investigable addresses (target & flagged first)."""
+    role_rank = {"目標查詢地址": 0, "涉入疑似態樣地址": 1, "關聯地址": 2}
+    investigable_nodes = [d for d in details_map.values() if d.investigable]
+    investigable_nodes.sort(key=lambda d: (role_rank.get(d.role, 9), -d.tx_count, d.node_id))
+
+    rows: list[dict[str, str | int]] = []
+    for d in investigable_nodes:
+        rows.append(
+            {
+                "角色": d.role,
+                "地址": d.node_id,
+                "交易筆數": d.tx_count,
+                "轉入／轉出": f"{d.inbound_count} / {d.outbound_count}",
+                "轉入合計": ", ".join(d.inbound_totals) or "-",
+                "轉出合計": ", ".join(d.outbound_totals) or "-",
+                "涉入態樣": ", ".join(d.patterns) or "-",
+            }
+        )
+    return rows
+
+
+_INSPECTOR_TEMPLATE = """
+<style>
+#tc-node-inspector {
+  position: fixed;
+  top: 14px;
+  right: 14px;
+  width: 340px;
+  max-height: calc(100vh - 28px);
+  overflow-y: auto;
+  background: rgba(15, 23, 42, 0.96);
+  color: #f8fafc;
+  border: 1px solid #334155;
+  border-radius: 10px;
+  padding: 14px 16px;
+  font-family: "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif;
+  font-size: 13px;
+  line-height: 1.5;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
+  z-index: 9999;
+  display: none;
+}
+#tc-node-inspector .tc-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 8px;
+}
+#tc-node-inspector .tc-badge {
+  background: #1d4ed8;
+  color: #ffffff;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+}
+#tc-node-inspector .tc-close {
+  background: transparent;
+  color: #94a3b8;
+  border: none;
+  font-size: 16px;
+  cursor: pointer;
+  padding: 0 4px;
+}
+#tc-node-inspector .tc-addr {
+  background: #1e293b;
+  border: 1px solid #334155;
+  border-radius: 6px;
+  padding: 6px 8px;
+  font-family: Consolas, monospace;
+  font-size: 11.5px;
+  word-break: break-all;
+  margin-bottom: 10px;
+}
+#tc-node-inspector .tc-row {
+  margin-bottom: 6px;
+}
+#tc-node-inspector .tc-label {
+  color: #94a3b8;
+  font-size: 11.5px;
+}
+#tc-node-inspector .tc-tx-list {
+  margin: 4px 0 10px 0;
+  padding-left: 16px;
+  font-family: Consolas, monospace;
+  font-size: 11px;
+  color: #cbd5e1;
+}
+#tc-node-inspector .tc-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+#tc-node-inspector .tc-btn-primary {
+  flex: 1;
+  background: #e11d48;
+  color: #ffffff;
+  border: none;
+  border-radius: 6px;
+  padding: 8px 10px;
+  font-weight: 600;
+  cursor: pointer;
+}
+#tc-node-inspector .tc-btn-primary:hover { background: #be123c; }
+#tc-node-inspector .tc-btn-secondary {
+  background: #334155;
+  color: #f8fafc;
+  border: none;
+  border-radius: 6px;
+  padding: 8px 10px;
+  cursor: pointer;
+}
+#tc-node-inspector .tc-hint {
+  margin-top: 8px;
+  font-size: 11.5px;
+  color: #fbbf24;
+}
+</style>
+<div id="tc-node-inspector" role="dialog" aria-label="節點詳細資料"></div>
+<script id="tc-node-details-data" type="application/json">__NODE_DATA_JSON__</script>
+<script>
+(function () {
+  var dataEl = document.getElementById("tc-node-details-data");
+  var panel = document.getElementById("tc-node-inspector");
+  if (!dataEl || !panel) { return; }
+  var detailsMap = {};
+  try { detailsMap = JSON.parse(dataEl.textContent || "{}"); } catch (e) { return; }
+
+  function clearEl(el) {
+    while (el.firstChild) { el.removeChild(el.firstChild); }
+  }
+
+  function addRow(parent, labelText, valueText) {
+    var row = document.createElement("div");
+    row.className = "tc-row";
+    var lbl = document.createElement("div");
+    lbl.className = "tc-label";
+    lbl.textContent = labelText;
+    var val = document.createElement("div");
+    val.textContent = valueText;
+    row.appendChild(lbl);
+    row.appendChild(val);
+    parent.appendChild(row);
+  }
+
+  function triggerParentInvestigate(addr, hintEl) {
+    try {
+      var pdoc = window.parent && window.parent.document;
+      if (!pdoc) { throw new Error("no parent"); }
+      var input = pdoc.querySelector('input[aria-label="目標鏈上地址"]');
+      if (!input) { throw new Error("input not found"); }
+      var setter = Object.getOwnPropertyDescriptor(
+        window.parent.HTMLInputElement.prototype,
+        "value"
+      ).set;
+      setter.call(input, addr);
+      input.dispatchEvent(new window.parent.Event("input", { bubbles: true }));
+      input.dispatchEvent(new window.parent.Event("change", { bubbles: true }));
+      setTimeout(function () {
+        var buttons = pdoc.querySelectorAll("button");
+        for (var i = 0; i < buttons.length; i++) {
+          if ((buttons[i].textContent || "").indexOf("執行鏈上金流分析") !== -1) {
+            buttons[i].click();
+            return;
+          }
+        }
+        hintEl.textContent = "已將地址填入左側欄位，請點擊「執行鏈上金流分析」。";
+      }, 120);
+      hintEl.textContent = "正在啟動此地址之鏈上調查...";
+    } catch (err) {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(addr).catch(function () {});
+      }
+      hintEl.textContent = "已複製地址，請於下方「關聯地址清單」點擊該列進行調查。";
+    }
+  }
+
+  function showNode(nodeId) {
+    var info = detailsMap[nodeId];
+    if (!info) { panel.style.display = "none"; return; }
+    clearEl(panel);
+
+    var header = document.createElement("div");
+    header.className = "tc-header";
+    var badge = document.createElement("span");
+    badge.className = "tc-badge";
+    badge.textContent = info.role;
+    var closeBtn = document.createElement("button");
+    closeBtn.className = "tc-close";
+    closeBtn.type = "button";
+    closeBtn.textContent = "✕";
+    closeBtn.onclick = function () { panel.style.display = "none"; };
+    header.appendChild(badge);
+    header.appendChild(closeBtn);
+    panel.appendChild(header);
+
+    var addrBox = document.createElement("div");
+    addrBox.className = "tc-addr";
+    addrBox.textContent = info.node_id;
+    panel.appendChild(addrBox);
+
+    addRow(panel, "涉及交易統計", "共 " + info.tx_count + " 筆（轉入 " + info.inbound_count + " ／ 轉出 " + info.outbound_count + "）");
+    addRow(panel, "轉入合計", info.inbound_totals.length ? info.inbound_totals.join("、") : "無");
+    addRow(panel, "轉出合計", info.outbound_totals.length ? info.outbound_totals.join("、") : "無");
+    addRow(panel, "涉入疑似態樣", info.patterns.length ? info.patterns.join("、") : "無");
+    addRow(panel, "時間區間（UTC+8）", info.first_seen_taipei + " ～ " + info.last_seen_taipei);
+
+    if (info.recent_txs.length) {
+      var txLbl = document.createElement("div");
+      txLbl.className = "tc-label";
+      txLbl.textContent = "近期相關交易（最多 5 筆）";
+      panel.appendChild(txLbl);
+      var ul = document.createElement("ul");
+      ul.className = "tc-tx-list";
+      for (var i = 0; i < info.recent_txs.length; i++) {
+        var li = document.createElement("li");
+        var t = info.recent_txs[i];
+        li.textContent = "[" + t.direction + "] " + t.amount + " (" + t.tx_hash.slice(0, 12) + "...)";
+        ul.appendChild(li);
+      }
+      panel.appendChild(ul);
+    }
+
+    var hint = document.createElement("div");
+    hint.className = "tc-hint";
+    var actions = document.createElement("div");
+    actions.className = "tc-actions";
+
+    if (info.investigable) {
+      var invBtn = document.createElement("button");
+      invBtn.className = "tc-btn-primary";
+      invBtn.type = "button";
+      invBtn.textContent = "調查此地址";
+      invBtn.onclick = function () { triggerParentInvestigate(info.node_id, hint); };
+      actions.appendChild(invBtn);
+    }
+
+    var copyBtn = document.createElement("button");
+    copyBtn.className = "tc-btn-secondary";
+    copyBtn.type = "button";
+    copyBtn.textContent = "複製";
+    copyBtn.onclick = function () {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(info.node_id).catch(function () {});
+      }
+      hint.textContent = "已複製至剪貼簿。";
+    };
+    actions.appendChild(copyBtn);
+    panel.appendChild(actions);
+    panel.appendChild(hint);
+
+    panel.style.display = "block";
+  }
+
+  function attach() {
+    if (typeof window.network === "undefined" || !window.network || typeof window.network.on !== "function") {
+      setTimeout(attach, 150);
+      return;
+    }
+    window.network.on("click", function (params) {
+      if (params && params.nodes && params.nodes.length > 0) {
+        showNode(String(params.nodes[0]));
+      } else {
+        panel.style.display = "none";
+      }
+    });
+  }
+  attach();
+})();
+</script>
+"""
+
+
+def inject_graph_node_inspector(
+    graph_html: str,
+    details_map: dict[str, NodeDetailView],
+) -> str:
+    """Attach a DOM-textContent-only click inspector popup with 「調查此地址」 to PyVis HTML."""
+    serialized_map = {
+        node_id: {
+            "node_id": d.node_id,
+            "investigable": d.investigable,
+            "role": d.role,
+            "inbound_count": d.inbound_count,
+            "outbound_count": d.outbound_count,
+            "tx_count": d.tx_count,
+            "inbound_totals": list(d.inbound_totals),
+            "outbound_totals": list(d.outbound_totals),
+            "patterns": list(d.patterns),
+            "first_seen_taipei": d.first_seen_taipei,
+            "last_seen_taipei": d.last_seen_taipei,
+            "recent_txs": [
+                {
+                    "tx_hash": tx["TxHash"],
+                    "direction": tx["方向"],
+                    "amount": tx["金額"],
+                }
+                for tx in d.related_txs[:5]
+            ],
+        }
+        for node_id, d in details_map.items()
+    }
+    safe_json = (
+        json.dumps(serialized_map, ensure_ascii=False)
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
+    )
+    snippet = _INSPECTOR_TEMPLATE.replace("__NODE_DATA_JSON__", safe_json)
+    if "</body>" in graph_html:
+        return graph_html.replace("</body>", snippet + "\n</body>", 1)
+    return graph_html + snippet
