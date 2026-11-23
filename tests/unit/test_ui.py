@@ -647,6 +647,14 @@ def test_node_details_map_and_graph_inspector_injection() -> None:
     assert "調查此地址" in enhanced
     assert "tc-node-inspector" in enhanced
     assert "tc-graph-legend" in enhanced
+    assert "tc-graph-toolbar" in enhanced
+    assert "放射狀展開" in enhanced
+    assert "力導向排版" in enhanced
+    assert "合併重複邊" in enhanced
+    assert "篩選疑似／重點" in enhanced
+    assert "拉開間距 +" in enhanced
+    assert "avoidOverlap: 1.0" in enhanced
+    assert "scaleFactor: 0.52" in enhanced
     assert "原先查詢地址" in enhanced
     assert COLOR_PREVIOUS_TARGET in enhanced
     assert "innerHTML" not in enhanced

@@ -588,6 +588,25 @@ def build_address_summary_rows(
 
 _INSPECTOR_TEMPLATE = r"""
 <style>
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #ffffff;
+}
+.card {
+  border: none !important;
+  margin: 0 !important;
+  width: 100% !important;
+  height: 100vh !important;
+}
+#mynetwork {
+  width: 100% !important;
+  height: 100vh !important;
+  border: none !important;
+}
 div.vis-tooltip {
   max-width: 380px !important;
   white-space: pre-wrap !important;
@@ -647,12 +666,62 @@ div.vis-tooltip {
   display: inline-block;
   border: 1px solid rgba(255, 255, 255, 0.35);
 }
+#tc-graph-toolbar {
+  position: fixed;
+  bottom: 14px;
+  left: 14px;
+  right: 14px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  background: rgba(15, 23, 42, 0.92);
+  color: #f8fafc;
+  border: 1px solid #334155;
+  border-radius: 10px;
+  padding: 8px 10px;
+  font-family: "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif;
+  font-size: 12px;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.35);
+  z-index: 9998;
+  pointer-events: auto;
+}
+#tc-graph-toolbar .tc-tb-btn {
+  background: #1e293b;
+  color: #e2e8f0;
+  border: 1px solid #475569;
+  border-radius: 6px;
+  padding: 4px 9px;
+  font-size: 12px;
+  cursor: pointer;
+  line-height: 1.3;
+}
+#tc-graph-toolbar .tc-tb-btn:hover {
+  background: #334155;
+}
+#tc-graph-toolbar .tc-tb-btn.tc-active {
+  background: #1d4ed8;
+  border-color: #3b82f6;
+  color: #ffffff;
+  font-weight: 600;
+}
+#tc-graph-toolbar .tc-tb-sep {
+  width: 1px;
+  height: 18px;
+  background: #475569;
+  margin: 0 2px;
+}
+#tc-graph-toolbar .tc-tb-stat {
+  margin-left: auto;
+  color: #cbd5e1;
+  font-size: 11.5px;
+}
 #tc-node-inspector {
   position: fixed;
   top: 14px;
   right: 14px;
   width: 340px;
-  max-height: calc(100vh - 28px);
+  max-height: calc(100vh - 84px);
   overflow-y: auto;
   background: rgba(15, 23, 42, 0.96);
   color: #f8fafc;
@@ -743,6 +812,7 @@ div.vis-tooltip {
 }
 </style>
 <div id="tc-graph-legend" aria-label="圖譜顏色涵義"></div>
+<div id="tc-graph-toolbar" aria-label="圖譜排版與篩選控制"></div>
 <div id="tc-node-inspector" role="dialog" aria-label="節點詳細資料"></div>
 <script id="tc-node-details-data" type="application/json">__NODE_DATA_JSON__</script>
 <script id="tc-graph-legend-data" type="application/json">__LEGEND_DATA_JSON__</script>
@@ -751,6 +821,7 @@ div.vis-tooltip {
   var dataEl = document.getElementById("tc-node-details-data");
   var legendDataEl = document.getElementById("tc-graph-legend-data");
   var legendEl = document.getElementById("tc-graph-legend");
+  var toolbarEl = document.getElementById("tc-graph-toolbar");
   var panel = document.getElementById("tc-node-inspector");
   if (!dataEl || !panel) { return; }
   var detailsMap = {};
@@ -758,8 +829,27 @@ div.vis-tooltip {
   try { detailsMap = JSON.parse(dataEl.textContent || "{}"); } catch (e) { return; }
   try { legendItems = JSON.parse((legendDataEl && legendDataEl.textContent) || "[]"); } catch (e) {}
 
+  var rawNodes = [];
+  var rawEdges = [];
+  var viewState = {
+    layout: "radial",
+    mergeEdges: true,
+    onlyFocus: false,
+    note: "",
+  };
+
   function clearEl(el) {
     while (el.firstChild) { el.removeChild(el.firstChild); }
+  }
+
+  function cloneObj(obj) {
+    var out = {};
+    for (var k in obj) {
+      if (Object.prototype.hasOwnProperty.call(obj, k)) {
+        out[k] = obj[k];
+      }
+    }
+    return out;
   }
 
   function renderLegend() {
@@ -943,69 +1033,530 @@ div.vis-tooltip {
     panel.style.display = "block";
   }
 
-  function normalizePlainTooltips() {
-    try {
-      var datasets = [window.nodes, window.edges];
-      for (var d = 0; d < datasets.length; d++) {
-        var ds = datasets[d];
-        if (!ds || typeof ds.get !== "function" || typeof ds.update !== "function") { continue; }
-        var updates = [];
-        var items = ds.get();
-        for (var i = 0; i < items.length; i++) {
-          var t = items[i].title;
-          if (typeof t === "string" && t.indexOf("<br>") !== -1) {
-            updates.push({
-              id: items[i].id,
-              title: t.replace(/<br\s*\/?>/gi, "\n").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&"),
-            });
-          }
-        }
-        if (updates.length) { ds.update(updates); }
-      }
-    } catch (e) {}
+  function cleanTitleText(raw) {
+    if (typeof raw !== "string") { return raw; }
+    return raw
+      .replace(/<br\s*\/?>/gi, "\n")
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&amp;/g, "&");
   }
 
-  function applyPreviousTargetColors() {
-    try {
-      if (!window.nodes || typeof window.nodes.get !== "function" || typeof window.nodes.update !== "function") {
-        return;
-      }
-      var updates = [];
-      var items = window.nodes.get();
-      for (var i = 0; i < items.length; i++) {
-        var info = detailsMap[String(items[i].id)];
-        if (info && info.is_previous_target) {
-          var colorObj = {
+  function normalizeRawSnapshots() {
+    if (!window.nodes || !window.edges) { return; }
+    var nItems = window.nodes.get();
+    var eItems = window.edges.get();
+    rawNodes = [];
+    for (var i = 0; i < nItems.length; i++) {
+      var n = cloneObj(nItems[i]);
+      n.title = cleanTitleText(n.title);
+      var info = detailsMap[String(n.id)];
+      if (info && info.is_previous_target) {
+        var colorObj = {
+          background: info.color,
+          border: info.is_flagged ? "#dc2626" : "#b45309",
+          highlight: {
             background: info.color,
-            border: info.is_flagged ? "#dc2626" : "#b45309",
-            highlight: {
-              background: info.color,
-              border: info.is_flagged ? "#dc2626" : "#78350f",
-            },
-          };
-          updates.push({
-            id: items[i].id,
-            color: colorObj,
-            borderWidth: info.is_flagged ? 3 : 2,
-            size: 22,
-            title: info.role + "\n" + info.node_id,
-          });
-          if (window.nodeColors) {
-            window.nodeColors[items[i].id] = colorObj;
+            border: info.is_flagged ? "#dc2626" : "#78350f",
+          },
+        };
+        n.color = colorObj;
+        n.borderWidth = info.is_flagged ? 3 : 2;
+        n.size = 22;
+        n.title = info.role + "\n" + info.node_id;
+        if (window.nodeColors) { window.nodeColors[n.id] = colorObj; }
+      }
+      rawNodes.push(n);
+    }
+    rawEdges = [];
+    for (var j = 0; j < eItems.length; j++) {
+      var e = cloneObj(eItems[j]);
+      e.title = cleanTitleText(e.title);
+      rawEdges.push(e);
+    }
+  }
+
+  function buildAggregatedEdges(edgeList) {
+    var groups = {};
+    var order = [];
+    var pairSet = {};
+    for (var i = 0; i < edgeList.length; i++) {
+      var e = edgeList[i];
+      var key = String(e.from) + "\u2192" + String(e.to);
+      pairSet[key] = true;
+      if (!groups[key]) {
+        groups[key] = [];
+        order.push(key);
+      }
+      groups[key].push(e);
+    }
+    var result = [];
+    for (var k = 0; k < order.length; k++) {
+      var gKey = order[k];
+      var list = groups[gKey];
+      var first = list[0];
+      var revKey = String(first.to) + "\u2192" + String(first.from);
+      var hasReverse = Boolean(pairSet[revKey]) && String(first.from) !== String(first.to);
+      var smoothCfg = hasReverse
+        ? { enabled: true, type: "curvedCW", roundness: 0.18 }
+        : { enabled: true, type: "continuous", roundness: 0.08 };
+      if (list.length === 1) {
+        var single = cloneObj(first);
+        single.width = Math.min(4, Math.max(1, Number(single.width) || 1));
+        single.smooth = smoothCfg;
+        single.label = "";
+        result.push(single);
+      } else {
+        var anyFlagged = false;
+        var anyDashed = false;
+        var previewLines = [];
+        for (var m = 0; m < list.length; m++) {
+          if (list[m].flagged) { anyFlagged = true; }
+          if (list[m].dashes) { anyDashed = true; }
+          if (m < 5 && list[m].title) {
+            previewLines.push(list[m].title);
           }
         }
+        var header = "同向交易合計：" + list.length + " 筆" + (anyFlagged ? "（含疑似態樣）" : "");
+        if (list.length > 5) {
+          previewLines.push("...其餘 " + (list.length - 5) + " 筆（可點擊「展開逐筆邊」檢視）");
+        }
+        result.push({
+          id: "agg:" + gKey,
+          from: first.from,
+          to: first.to,
+          arrows: "to",
+          color: anyFlagged ? "#dc2626" : (first.color || "#94a3b8"),
+          dashes: anyDashed,
+          flagged: anyFlagged,
+          width: Math.min(5, 1 + Math.ceil(Math.log(list.length + 1) / Math.LN2)),
+          label: "×" + list.length,
+          title: header + "\n---\n" + previewLines.join("\n---\n"),
+          smooth: smoothCfg,
+        });
       }
-      if (updates.length) { window.nodes.update(updates); }
-    } catch (e) {}
+    }
+    return result;
+  }
+
+  function buildVisibleSubset() {
+    viewState.note = "";
+    if (!viewState.onlyFocus) {
+      return { nodes: rawNodes, edges: rawEdges };
+    }
+    var focusIds = {};
+    var focusCount = 0;
+    function addFocus(id) {
+      var sid = String(id);
+      if (!focusIds[sid]) {
+        focusIds[sid] = true;
+        focusCount += 1;
+      }
+    }
+    for (var i = 0; i < rawNodes.length; i++) {
+      var nid = String(rawNodes[i].id);
+      var info = detailsMap[nid];
+      if (info && (info.role === "目前查詢地址" || info.is_previous_target || info.is_flagged)) {
+        addFocus(nid);
+      }
+    }
+    for (var j = 0; j < rawEdges.length; j++) {
+      if (rawEdges[j].flagged) {
+        addFocus(rawEdges[j].from);
+        addFocus(rawEdges[j].to);
+      }
+    }
+    if (focusCount <= 1) {
+      viewState.note = "（本案無疑似態樣或歷史地址，顯示全部）";
+      return { nodes: rawNodes, edges: rawEdges };
+    }
+    var fNodes = [];
+    for (var a = 0; a < rawNodes.length; a++) {
+      if (focusIds[String(rawNodes[a].id)]) { fNodes.push(rawNodes[a]); }
+    }
+    var fEdges = [];
+    for (var b = 0; b < rawEdges.length; b++) {
+      if (focusIds[String(rawEdges[b].from)] && focusIds[String(rawEdges[b].to)]) {
+        fEdges.push(rawEdges[b]);
+      }
+    }
+    return { nodes: fNodes, edges: fEdges };
+  }
+
+  function findCenterNodeId(nodeList, edgeList) {
+    for (var i = 0; i < nodeList.length; i++) {
+      var info = detailsMap[String(nodeList[i].id)];
+      if (info && info.role === "目前查詢地址") {
+        return String(nodeList[i].id);
+      }
+    }
+    var deg = {};
+    for (var j = 0; j < edgeList.length; j++) {
+      var u = String(edgeList[j].from);
+      var v = String(edgeList[j].to);
+      deg[u] = (deg[u] || 0) + 1;
+      deg[v] = (deg[v] || 0) + 1;
+    }
+    var bestId = nodeList.length ? String(nodeList[0].id) : "";
+    var bestDeg = -1;
+    for (var k = 0; k < nodeList.length; k++) {
+      var nid = String(nodeList[k].id);
+      if ((deg[nid] || 0) > bestDeg) {
+        bestDeg = deg[nid] || 0;
+        bestId = nid;
+      }
+    }
+    return bestId;
+  }
+
+  function computeRadialPositions(nodeList, edgeList) {
+    var positions = {};
+    if (!nodeList.length) { return positions; }
+    var centerId = findCenterNodeId(nodeList, edgeList);
+    var adj = {};
+    var deg = {};
+    for (var i = 0; i < nodeList.length; i++) {
+      var id0 = String(nodeList[i].id);
+      adj[id0] = [];
+      deg[id0] = 0;
+    }
+    for (var j = 0; j < edgeList.length; j++) {
+      var u = String(edgeList[j].from);
+      var v = String(edgeList[j].to);
+      if (adj[u] && adj[v] && u !== v) {
+        adj[u].push(v);
+        adj[v].push(u);
+        deg[u] += 1;
+        deg[v] += 1;
+      }
+    }
+    var depth = {};
+    depth[centerId] = 0;
+    var queue = [centerId];
+    var maxDepth = 0;
+    while (queue.length) {
+      var cur = queue.shift();
+      var d = depth[cur];
+      var nbrs = adj[cur] || [];
+      for (var n = 0; n < nbrs.length; n++) {
+        var nxt = nbrs[n];
+        if (depth[nxt] === undefined) {
+          depth[nxt] = d + 1;
+          if (d + 1 > maxDepth) { maxDepth = d + 1; }
+          queue.push(nxt);
+        }
+      }
+    }
+    var layers = {};
+    for (var p = 0; p < nodeList.length; p++) {
+      var nid = String(nodeList[p].id);
+      var ld = depth[nid] === undefined ? maxDepth + 1 : depth[nid];
+      if (!layers[ld]) { layers[ld] = []; }
+      layers[ld].push(nid);
+    }
+    positions[centerId] = { x: 0, y: 0 };
+    var angles = {};
+    angles[centerId] = 0;
+
+    function nodePriority(id) {
+      var info = detailsMap[id];
+      if (!info) { return 3; }
+      if (info.is_previous_target) { return 0; }
+      if (info.is_flagged) { return 1; }
+      return 2;
+    }
+
+    var prevOuterRadius = 0;
+    var layerKeys = Object.keys(layers)
+      .map(function (x) { return parseInt(x, 10); })
+      .sort(function (a, b) { return a - b; });
+
+    for (var lk = 0; lk < layerKeys.length; lk++) {
+      var layerIdx = layerKeys[lk];
+      if (layerIdx === 0) { continue; }
+      var members = layers[layerIdx];
+      if (layerIdx === 1) {
+        members.sort(function (a, b) {
+          var pa = nodePriority(a);
+          var pb = nodePriority(b);
+          if (pa !== pb) { return pa - pb; }
+          var da = deg[a] || 0;
+          var db = deg[b] || 0;
+          if (da !== db) { return db - da; }
+          return a < b ? -1 : (a > b ? 1 : 0);
+        });
+      } else {
+        var parentAngle = {};
+        for (var m = 0; m < members.length; m++) {
+          var mid = members[m];
+          var nbrList = adj[mid] || [];
+          var sx = 0;
+          var sy = 0;
+          var cnt = 0;
+          for (var nb = 0; nb < nbrList.length; nb++) {
+            var pId = nbrList[nb];
+            if (depth[pId] === layerIdx - 1 && angles[pId] !== undefined) {
+              sx += Math.cos(angles[pId]);
+              sy += Math.sin(angles[pId]);
+              cnt += 1;
+            }
+          }
+          parentAngle[mid] = cnt > 0 ? Math.atan2(sy, sx) : 0;
+        }
+        members.sort(function (a, b) {
+          if (parentAngle[a] !== parentAngle[b]) {
+            return parentAngle[a] - parentAngle[b];
+          }
+          return a < b ? -1 : (a > b ? 1 : 0);
+        });
+      }
+
+      // Split dense layers (>14 nodes) into concentric sub-rings so labels never collide
+      var subRings = [];
+      if (members.length <= 14) {
+        subRings.push(members);
+      } else {
+        var offset = 0;
+        var cap = 10;
+        while (offset < members.length) {
+          subRings.push(members.slice(offset, offset + cap));
+          offset += cap;
+          cap += 6;
+        }
+      }
+
+      for (var sr = 0; sr < subRings.length; sr++) {
+        var ring = subRings[sr];
+        var minStep = sr === 0 ? 240 : 185;
+        var arcPerNode = 155;
+        var circumR = (ring.length * arcPerNode) / (2 * Math.PI);
+        var radius = Math.max(prevOuterRadius + minStep, circumR);
+        var angleOffset = -Math.PI / 2 + (sr % 2 === 1 ? Math.PI / Math.max(1, ring.length) : 0);
+        for (var idx = 0; idx < ring.length; idx++) {
+          var theta = angleOffset + (2 * Math.PI * idx) / ring.length;
+          var rid = ring[idx];
+          angles[rid] = theta;
+          positions[rid] = {
+            x: Math.round(radius * Math.cos(theta)),
+            y: Math.round(radius * Math.sin(theta)),
+          };
+        }
+        prevOuterRadius = radius;
+      }
+    }
+    return positions;
+  }
+
+  function applyReadableStyleOptions() {
+    window.network.setOptions({
+      nodes: {
+        font: {
+          size: 13,
+          color: "#1e293b",
+          strokeWidth: 4,
+          strokeColor: "#ffffff",
+          vadjust: 4,
+        },
+      },
+      edges: {
+        arrows: {
+          to: { enabled: true, scaleFactor: 0.52 },
+        },
+        font: {
+          size: 11,
+          color: "#334155",
+          strokeWidth: 3,
+          strokeColor: "#ffffff",
+          align: "horizontal",
+        },
+        hoverWidth: 1.5,
+        selectionWidth: 1.5,
+      },
+      interaction: {
+        hover: true,
+        tooltipDelay: 120,
+        dragNodes: true,
+        dragView: true,
+        zoomView: true,
+      },
+    });
+  }
+
+  function scaleCurrentSpacing(factor) {
+    if (!window.network || !window.nodes) { return; }
+    window.network.setOptions({ physics: { enabled: false } });
+    var posMap = window.network.getPositions();
+    var ids = Object.keys(posMap);
+    if (!ids.length) { return; }
+    var centerId = findCenterNodeId(window.nodes.get(), window.edges.get());
+    var cx = posMap[centerId] ? posMap[centerId].x : 0;
+    var cy = posMap[centerId] ? posMap[centerId].y : 0;
+    var updates = [];
+    for (var i = 0; i < ids.length; i++) {
+      var id = ids[i];
+      updates.push({
+        id: id,
+        x: Math.round(cx + (posMap[id].x - cx) * factor),
+        y: Math.round(cy + (posMap[id].y - cy) * factor),
+      });
+    }
+    window.nodes.update(updates);
+    window.network.fit({ animation: { duration: 250 } });
+  }
+
+  function renderToolbar(shownNodes, shownEdges, rawEdgeCount) {
+    if (!toolbarEl) { return; }
+    clearEl(toolbarEl);
+
+    function addBtn(label, active, onClick) {
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "tc-tb-btn" + (active ? " tc-active" : "");
+      btn.textContent = label;
+      btn.onclick = onClick;
+      toolbarEl.appendChild(btn);
+    }
+
+    function addSep() {
+      var sep = document.createElement("span");
+      sep.className = "tc-tb-sep";
+      toolbarEl.appendChild(sep);
+    }
+
+    addBtn("放射狀展開", viewState.layout === "radial", function () {
+      viewState.layout = "radial";
+      renderGraphState();
+    });
+    addBtn("力導向排版", viewState.layout === "force", function () {
+      viewState.layout = "force";
+      renderGraphState();
+    });
+    addSep();
+    addBtn(
+      viewState.mergeEdges ? "已合併重複邊" : "合併重複邊",
+      viewState.mergeEdges,
+      function () {
+        viewState.mergeEdges = !viewState.mergeEdges;
+        renderGraphState();
+      }
+    );
+    addBtn(
+      viewState.onlyFocus ? "僅看疑似／重點" : "篩選疑似／重點",
+      viewState.onlyFocus,
+      function () {
+        viewState.onlyFocus = !viewState.onlyFocus;
+        renderGraphState();
+      }
+    );
+    addSep();
+    addBtn("拉開間距 +", false, function () { scaleCurrentSpacing(1.3); });
+    addBtn("縮回全圖", false, function () {
+      if (window.network) { window.network.fit({ animation: { duration: 250 } }); }
+    });
+
+    var stat = document.createElement("span");
+    stat.className = "tc-tb-stat";
+    var edgeDesc = viewState.mergeEdges
+      ? shownEdges + " 條合併邊（原 " + rawEdgeCount + " 筆）"
+      : shownEdges + " 條逐筆邊";
+    stat.textContent = "顯示 " + shownNodes + " 節點｜" + edgeDesc + viewState.note;
+    toolbarEl.appendChild(stat);
+  }
+
+  function renderGraphState() {
+    if (!window.network || !window.nodes || !window.edges) { return; }
+    var subset = buildVisibleSubset();
+    var displayEdges = viewState.mergeEdges
+      ? buildAggregatedEdges(subset.edges)
+      : subset.edges.map(function (e) {
+          var copy = cloneObj(e);
+          copy.width = Math.min(4, Math.max(1, Number(copy.width) || 1));
+          copy.smooth = { enabled: true, type: "dynamic" };
+          copy.label = "";
+          return copy;
+        });
+
+    if (typeof window.network.stopSimulation === "function") {
+      window.network.stopSimulation();
+    }
+
+    if (viewState.layout === "radial") {
+      window.network.setOptions({ physics: { enabled: false } });
+      var posMap = computeRadialPositions(subset.nodes, displayEdges);
+      var positionedNodes = [];
+      for (var i = 0; i < subset.nodes.length; i++) {
+        var nCopy = cloneObj(subset.nodes[i]);
+        var pt = posMap[String(nCopy.id)];
+        if (pt) {
+          nCopy.x = pt.x;
+          nCopy.y = pt.y;
+        }
+        positionedNodes.push(nCopy);
+      }
+      window.nodes.clear();
+      window.edges.clear();
+      window.nodes.add(positionedNodes);
+      window.edges.add(displayEdges);
+      window.network.fit({ animation: { duration: 250 } });
+    } else {
+      var freeNodes = subset.nodes.map(function (n) {
+        var c = cloneObj(n);
+        delete c.x;
+        delete c.y;
+        return c;
+      });
+      window.nodes.clear();
+      window.edges.clear();
+      window.nodes.add(freeNodes);
+      window.edges.add(displayEdges);
+      window.network.setOptions({
+        physics: {
+          enabled: true,
+          solver: "barnesHut",
+          barnesHut: {
+            gravitationalConstant: -14000,
+            centralGravity: 0.12,
+            springLength: 260,
+            springConstant: 0.025,
+            damping: 0.25,
+            avoidOverlap: 1.0,
+          },
+          stabilization: {
+            enabled: true,
+            iterations: 260,
+            updateInterval: 25,
+            fit: true,
+          },
+        },
+      });
+      window.network.once("stabilized", function () {
+        window.network.setOptions({ physics: { enabled: false } });
+        window.network.fit({ animation: { duration: 250 } });
+      });
+      window.network.stabilize(260);
+    }
+
+    renderToolbar(subset.nodes.length, displayEdges.length, subset.edges.length);
   }
 
   function attach() {
-    if (typeof window.network === "undefined" || !window.network || typeof window.network.on !== "function") {
+    if (
+      typeof window.network === "undefined" ||
+      !window.network ||
+      typeof window.network.on !== "function" ||
+      !window.nodes ||
+      !window.edges
+    ) {
       setTimeout(attach, 150);
       return;
     }
-    normalizePlainTooltips();
-    applyPreviousTargetColors();
+    if (typeof window.network.stopSimulation === "function") {
+      window.network.stopSimulation();
+    }
+    window.network.setOptions({ physics: { enabled: false } });
+    normalizeRawSnapshots();
+    applyReadableStyleOptions();
+    renderGraphState();
     window.network.on("click", function (params) {
       if (params && params.nodes && params.nodes.length > 0) {
         showNode(String(params.nodes[0]));

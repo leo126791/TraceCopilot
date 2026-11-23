@@ -232,7 +232,8 @@ def _render_result(result: PipelineResult) -> None:
         if history_addrs:
             st.caption(f"原先查詢地址（琥珀金標示）：{' → '.join(history_addrs)}")
         st.caption(
-            "點擊圖譜中任一節點，或點擊下方「關聯地址清單」任一列，即可跳出詳細資料視窗並選擇「調查此地址」。"
+            "預設採「放射狀展開＋合併同向重複邊」避免節點與箭頭重疊；可透過圖譜下方工具列切換排版、展開逐筆邊、篩選疑似重點或點擊「拉開間距 +」。"
+            "點擊任一節點或下方「關聯地址清單」任一列，即可開啟詳細資料並選擇「調查此地址」。"
         )
         if bundle.chain == Chain.BITCOIN:
             st.info(
@@ -251,7 +252,7 @@ def _render_result(result: PipelineResult) -> None:
                 node_details,
                 chain=bundle.chain,
             )
-            components.html(interactive_html, height=660, scrolling=True)
+            components.html(interactive_html, height=740, scrolling=False)
         else:
             st.warning("資金流向圖譜不可用，其餘檢測結果仍可正常檢視。")
 
