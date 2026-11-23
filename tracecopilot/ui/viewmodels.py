@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 import unicodedata
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
@@ -20,6 +20,7 @@ from tracecopilot.domain import (
     Finding,
     PipelineResult,
 )
+from tracecopilot.pipeline import RetrievedMatch
 
 _TAIPEI_TZ = ZoneInfo("Asia/Taipei")
 _SAFE_SYMBOL_RE = re.compile(r"[A-Za-z0-9 ._\-]{1,32}")
@@ -252,6 +253,23 @@ def build_llm_display_sections(result: PipelineResult) -> LLMDisplaySections:
         unverified_flags=tuple(unverified_flags),
         review_items=tuple(grounding.review_items),
     )
+
+
+def build_retrieval_rows(matches: Sequence[RetrievedMatch]) -> list[dict[str, str]]:
+    """Format Embedding + Reranker semantic matches into neutral display rows."""
+    rows: list[dict[str, str]] = []
+    for m in matches:
+        rerank_disp = f"{m.rerank_score:.4f}" if m.rerank_score is not None else "（未使用重排）"
+        row: dict[str, str] = {
+            "項目": m.doc.title,
+            "來源": m.doc.source,
+            "重排分數（Rerank）": rerank_disp,
+            "向量相似度（Cosine）": f"{m.embedding_score:.4f}",
+            "狀態": "暫定參考（PROVISIONAL）" if m.doc.provisional else "本機歷史紀錄",
+            "參考摘要": m.doc.summary,
+        }
+        rows.append(row)
+    return rows
 
 
 def build_ui_env(

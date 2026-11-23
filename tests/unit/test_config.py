@@ -352,3 +352,39 @@ unexpected = true
     )
     with pytest.raises(ConfigError):
         load_models_catalog(extra_field)
+
+
+def test_loads_iai_provider_config_and_fallback_key() -> None:
+    cfg = load_config(
+        env={
+            "LLM_PROVIDER": "iai",
+            "LLM_API_KEY": "other-provider-val",
+            "IAI_API_KEY": "dummy-iai-val",
+        },
+        models_path=DEFAULT_MODELS_TOML,
+        rules_path=DEFAULT_RULES_TOML,
+    )
+    assert cfg.llm.provider == "iai"
+    assert cfg.llm.model == "Furen-max"
+    assert cfg.llm.base_url == "https://www.iai.nkust.edu.tw/aihub/v1"
+    assert cfg.llm.embedding_model == "Embedding"
+    assert cfg.llm.reranker_model == "Furen-reranker"
+    assert cfg.llm.use_response_format is False
+    assert cfg.llm.disable_thinking is True
+    assert cfg.llm.require_api_key() == "dummy-iai-val"
+
+    # When only LLM_API_KEY is supplied (e.g. Streamlit BYOK session), it is used directly.
+    byok_cfg = load_config(
+        env={"LLM_PROVIDER": "iai", "LLM_API_KEY": "session-iai-val"},
+        models_path=DEFAULT_MODELS_TOML,
+        rules_path=DEFAULT_RULES_TOML,
+    )
+    assert byok_cfg.llm.require_api_key() == "session-iai-val"
+
+    # Missing both LLM_API_KEY and IAI_API_KEY fails clearly at startup.
+    with pytest.raises(ConfigError, match="LLM_API_KEY"):
+        load_config(
+            env={"LLM_PROVIDER": "iai"},
+            models_path=DEFAULT_MODELS_TOML,
+            rules_path=DEFAULT_RULES_TOML,
+        )

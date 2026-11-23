@@ -1,7 +1,8 @@
-"""OpenAI provider adapter (lazy-imports ``openai``)."""
+"""OpenAI and OpenAI-compatible provider adapter (lazy-imports ``openai``)."""
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -11,14 +12,27 @@ from tracecopilot.llm.client import LLMResult, Usage
 from tracecopilot.llm.providers.base import RawLLMResponse, run_structured_call
 
 
+def _strip_markdown_json_fence(raw: str) -> str:
+    stripped = raw.strip()
+    if stripped.startswith("```"):
+        lines = stripped.splitlines()
+        if len(lines) >= 3 and lines[-1].strip() == "```":
+            return "\n".join(lines[1:-1]).strip()
+    return stripped
+
+
 class OpenAILLMClient:
-    """``LLMClient`` adapter backed by ``openai`` with lazy SDK import."""
+    """``LLMClient`` adapter backed by ``openai`` (supports custom OpenAI-compatible ``base_url``)."""
 
     def __init__(
         self,
         *,
         model: str,
         api_key: str | None = None,
+        base_url: str | None = None,
+        provider_name: str = "openai",
+        use_response_format: bool = True,
+        disable_thinking: bool = False,
         sdk_client: Any = None,
         retry_wait_s: float = 0.5,
         debug_dump: bool = False,
@@ -26,6 +40,10 @@ class OpenAILLMClient:
     ) -> None:
         self._model = model
         self._api_key = api_key
+        self._base_url = base_url
+        self._provider_name = provider_name
+        self._use_response_format = use_response_format
+        self._disable_thinking = disable_thinking
         self._sdk_client = sdk_client
         self._retry_wait_s = retry_wait_s
         self._debug_dump = debug_dump
@@ -36,7 +54,10 @@ class OpenAILLMClient:
             return self._sdk_client
         import openai
 
-        return openai.OpenAI(api_key=self._api_key, max_retries=0)
+        kwargs: dict[str, Any] = {"api_key": self._api_key, "max_retries": 0}
+        if self._base_url:
+            kwargs["base_url"] = self._base_url
+        return openai.OpenAI(**kwargs)
 
     def generate_structured[T: BaseModel](
         self,
@@ -56,30 +77,48 @@ class OpenAILLMClient:
             req_max_tokens: int,
         ) -> RawLLMResponse:
             client = self._get_client()
-            response = client.chat.completions.create(
-                model=self._model,
-                messages=[
-                    {"role": "system", "content": sys_text},
-                    {"role": "user", "content": usr_text},
-                ],
-                response_format={
+            effective_sys = sys_text
+            req_kwargs: dict[str, Any] = {
+                "model": self._model,
+                "max_completion_tokens": req_max_tokens,
+                "temperature": 0.0,
+                "timeout": req_timeout,
+            }
+            if self._use_response_format:
+                req_kwargs["response_format"] = {
                     "type": "json_schema",
                     "json_schema": {
                         "name": target_schema.__name__,
                         "schema": target_schema.model_json_schema(),
                         "strict": False,
                     },
-                },
-                max_completion_tokens=req_max_tokens,
-                temperature=0.0,
-                timeout=req_timeout,
-            )
+                }
+            else:
+                schema_text = json.dumps(target_schema.model_json_schema(), ensure_ascii=False)
+                effective_sys = (
+                    f"{sys_text}\n\n"
+                    "輸出格式補充規定：請僅輸出單一合法 JSON 物件，不要輸出 Markdown 程式碼區塊（```）或任何前後說明文字；"
+                    "若未觸發異常態樣，請將 red_flags 輸出為空陣列 [] 並於 case_summary_zh 精要說明。\n"
+                    f"目標 JSON Schema：\n{schema_text}"
+                )
+            if self._disable_thinking:
+                req_kwargs["extra_body"] = {"chat_template_kwargs": {"enable_thinking": False}}
+            req_kwargs["messages"] = [
+                {"role": "system", "content": effective_sys},
+                {"role": "user", "content": usr_text},
+            ]
+            response = client.chat.completions.create(**req_kwargs)
             choices = getattr(response, "choices", None) or []
             content: str | None = None
             if choices:
                 message = getattr(choices[0], "message", None)
                 raw_content = getattr(message, "content", None)
-                content = raw_content if isinstance(raw_content, str) else None
+                if isinstance(raw_content, str):
+                    content = (
+                        raw_content
+                        if self._use_response_format
+                        else _strip_markdown_json_fence(raw_content)
+                    )
             usage_obj = getattr(response, "usage", None)
             usage = Usage(
                 input_tokens=getattr(usage_obj, "prompt_tokens", None),
@@ -88,7 +127,7 @@ class OpenAILLMClient:
             return RawLLMResponse(text=content, usage=usage)
 
         return run_structured_call(
-            provider="openai",
+            provider=self._provider_name,
             model=self._model,
             system=system,
             user=user,

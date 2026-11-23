@@ -18,10 +18,10 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
 
 from tracecopilot.config.errors import ConfigError
 
-LLMProviderName = Literal["none", "gemini", "openai"]
+LLMProviderName = Literal["none", "gemini", "openai", "iai"]
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 
-_VALID_PROVIDERS: frozenset[str] = frozenset({"none", "gemini", "openai"})
+_VALID_PROVIDERS: frozenset[str] = frozenset({"none", "gemini", "openai", "iai"})
 _VALID_LOG_LEVELS: frozenset[str] = frozenset({"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"})
 _TRUE_VALUES: frozenset[str] = frozenset({"1", "true", "yes"})
 _FALSE_VALUES: frozenset[str] = frozenset({"0", "false", "no", ""})
@@ -37,6 +37,11 @@ class ProviderModelConfig(BaseModel):
 
     model: str
     verified_on: str
+    base_url: str | None = None
+    embedding_model: str | None = None
+    reranker_model: str | None = None
+    use_response_format: bool = True
+    disable_thinking: bool = False
     max_input_items: int = Field(gt=0)
     max_output_tokens: int = Field(gt=0)
     timeout_s: float = Field(gt=0)
@@ -100,6 +105,11 @@ class LLMConfig(BaseModel):
     model: str | None = None
     verified_on: date | None = None
     api_key: SecretStr | None = None
+    base_url: str | None = None
+    embedding_model: str | None = None
+    reranker_model: str | None = None
+    use_response_format: bool = True
+    disable_thinking: bool = False
     max_input_items: int = Field(default=50, gt=0)
     max_output_tokens: int = Field(default=2000, gt=0)
     timeout_s: float = Field(default=60.0, gt=0)
@@ -223,7 +233,7 @@ def _optional_secret(raw: str | None) -> SecretStr | None:
 def _build_llm_config(values: Mapping[str, str], catalog: ModelsCatalog) -> LLMConfig:
     provider_raw = values.get("LLM_PROVIDER", "none").strip().lower() or "none"
     if provider_raw not in _VALID_PROVIDERS:
-        msg = f"Unsupported LLM_PROVIDER={provider_raw!r}; expected one of: none, gemini, openai."
+        msg = f"Unsupported LLM_PROVIDER={provider_raw!r}; expected one of: none, gemini, openai, iai."
         raise ConfigError(msg)
     provider = cast(LLMProviderName, provider_raw)
     debug_dump = _parse_bool(values.get("LLM_DEBUG_DUMP"), default=False, name="LLM_DEBUG_DUMP")
@@ -262,16 +272,31 @@ def _build_llm_config(values: Mapping[str, str], catalog: ModelsCatalog) -> LLMC
         )
         raise ConfigError(msg)
 
-    api_key = _optional_secret(values.get("LLM_API_KEY"))
+    api_key = (
+        _optional_secret(values.get("IAI_API_KEY")) or _optional_secret(values.get("LLM_API_KEY"))
+        if provider == "iai"
+        else _optional_secret(values.get("LLM_API_KEY"))
+    )
     if api_key is None:
         msg = f"LLM_API_KEY must be set when LLM_PROVIDER={provider!r}."
         raise ConfigError(msg)
+
+    base_url = values.get("LLM_BASE_URL", "").strip() or (
+        entry.base_url.strip() if entry.base_url else None
+    )
+    embedding_model = entry.embedding_model.strip() if entry.embedding_model else None
+    reranker_model = entry.reranker_model.strip() if entry.reranker_model else None
 
     return LLMConfig(
         provider=provider,
         model=model_name,
         verified_on=verified_date,
         api_key=api_key,
+        base_url=base_url,
+        embedding_model=embedding_model,
+        reranker_model=reranker_model,
+        use_response_format=entry.use_response_format,
+        disable_thinking=entry.disable_thinking,
         max_input_items=entry.max_input_items,
         max_output_tokens=entry.max_output_tokens,
         timeout_s=entry.timeout_s,

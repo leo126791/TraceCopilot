@@ -41,3 +41,16 @@
 * 原始回應 JSON 須保存於本機 `data/`（已列入 `.gitignore`），並於 `Provenance.raw_ref` 與 `fetched_at`（UTC）保留稽核追蹤。
 * 分頁截斷、未抓滿或過濾規則（如零額釣魚過濾）皆須明確記載於 `Coverage.complete` 與 `Coverage.notes`。
 * 單元與整合測試不得打真實網路（由 `tests/conftest.py` 強制攔截），改用 `responses` 搭配 `tests/fixtures/`；錄製真實公開地址快照僅能由人類手動執行。
+
+## 4. NKUST IAI AI Hub（高科大 OpenAI 相容 LLM／Embedding／Reranker）
+
+* **最近查證日期**：2026-11-24（由人類提供文件並實測端點驗證）
+* **Base URL**：`https://www.iai.nkust.edu.tw/aihub/v1`
+* **驗證方式**：標準 `Authorization: Bearer <API_KEY>`（透過 `openai` SDK 呼叫，僅限 `tracecopilot/llm/` 內 import；金鑰由使用者於 UI 輸入或本機 `.env` 提供，絕不寫死或入版控）。
+* **已驗證端點與模型**：
+  * 模型清單：`GET /v1/models`（回傳 12 個模型，含 `Furen-max`、`Furen-std`、`Furen-omni`、`Embedding`、`Furen-reranker`）。
+  * 對話生成：`POST /v1/chat/completions`，預設採用人類選定之 `Furen-max`（`nvidia-nemotron-3-ultra-550b-a55b`）。
+    * **已知邊界條件（2026-11-24 實測）**：`Furen-max` 為推理模型（具 `reasoning_content`）：(a) 伺服器端開啟 `response_format`（`json_schema` 或 `json_object`）會觸發語法異常（重複 `{` 或控制字元）；(b) 預設開啟思考模式處理 20～50 筆交易會耗盡 4,096 tokens 導致回應為空且耗時超過 2 分鐘。因此 `config/models.toml` 設定 `use_response_format = false` 與 `disable_thinking = true`（送出 `extra_body={"chat_template_kwargs": {"enable_thinking": False}}`），實測 20 筆真實交易可在 34 秒內完成並 100% 通過確定性證據核對（若切換為 `Furen-std` 約 1.5 秒）。
+  * 向量嵌入：`POST /v1/embeddings`，模型 `Embedding`（`bge-m3-embedding`，`encoding_format="float"`），回傳 1024 維浮點數向量。
+  * 語意重排：`POST /v1/rerank`，模型 `Furen-reranker`，接受標準 `Authorization: Bearer` 標頭，回傳 `{"results": [{"index": int, "relevance_score": float, ...}]}`。
+* **使用邊界**：`Embedding` 與 `Furen-reranker` 僅用於本機 AML 參考指引與已保存歷史案件之語意比對（輔助專責人員複核），**絕不**用於取代確定性規則計算或 `grounding/` 逐筆證據核對。

@@ -757,3 +757,73 @@ def test_selecting_address_opens_detail_dialog_and_triggers_investigation(
     # Previous target address TARGET_ETH was recorded in investigated_history and displayed!
     assert TARGET_ETH in fake_st.session_state.get("investigated_history", [])
     assert any("原先查詢地址（琥珀金標示）" in c and TARGET_ETH in c for c in fake_st.captions)
+
+
+def test_pipeline_and_ui_semantic_retrieval_flow(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tracecopilot.config import ConfigError
+    from tracecopilot.llm import FakeSemanticClient
+    from tracecopilot.pipeline import retrieve_case_references, save_case_result
+    from tracecopilot.ui import build_retrieval_rows
+
+    res = _sample_evm_result()
+    assert res.bundle is not None
+    other_bundle = res.bundle.model_copy(update={"case_id": "case-prev-saved"})
+    other_res = res.model_copy(update={"bundle": other_bundle})
+    save_case_result(other_res, tmp_path)
+
+    cfg = AppConfig(
+        data_sources=DataSourceConfig(),
+        llm=LLMConfig(provider="none"),
+        rules=RuleConfig(),
+        data_dir=tmp_path,
+    )
+
+    # Pipeline retrieval succeeds with FakeSemanticClient and excludes current case_id.
+    summary = retrieve_case_references(res, cfg, semantic_client=FakeSemanticClient())
+    assert summary.aml_matches
+    assert [m.doc.case_id for m in summary.case_matches] == ["case-prev-saved"]
+    rows = build_retrieval_rows(summary.aml_matches)
+    assert rows and "重排分數（Rerank）" in rows[0]
+
+    # Pipeline retrieval rejects missing bundle, unconfigured provider, or unavailable endpoint.
+    with pytest.raises(ConfigError):
+        retrieve_case_references(PipelineResult(status="failed"), cfg)
+    with pytest.raises(ConfigError):
+        retrieve_case_references(res, cfg)
+    with pytest.raises(ConfigError):
+        retrieve_case_references(res, cfg, semantic_client=FakeSemanticClient(fail_embed=True))
+
+    # UI flow 1: Clicking retrieve without selecting an embedding provider shows warning.
+    fake_st_warn = _FakeStreamlit(
+        llm_provider_choice="none",
+        clicked_buttons={"檢索相關 AML 指引與相似歷史案件"},
+    )
+    fake_st_warn.session_state["pipeline_result"] = res
+    monkeypatch.setattr(ui_app, "st", fake_st_warn)
+    monkeypatch.setattr(ui_app, "load_base_config", lambda: cfg)
+    ui_app.main()
+    assert any("支援向量檢索之提供者" in w for w in fake_st_warn.warnings)
+
+    # UI flow 2: Selecting iai + entering session key invokes retrieve_case_references and renders tables.
+    fake_st_ok = _FakeStreamlit(
+        llm_provider_choice="iai",
+        llm_key_input="user-iai-session-val",
+        clicked_buttons={"檢索相關 AML 指引與相似歷史案件"},
+    )
+    fake_st_ok.session_state["pipeline_result"] = res
+    monkeypatch.setattr(ui_app, "st", fake_st_ok)
+    monkeypatch.setattr(ui_app, "load_base_config", lambda: cfg)
+    monkeypatch.setattr(
+        ui_app,
+        "retrieve_case_references",
+        lambda r, c: retrieve_case_references(r, c, semantic_client=FakeSemanticClient()),
+    )
+    ui_app.main()
+    assert not fake_st_ok.errors
+    assert any("高科大 IAI AI Hub" in c for c in fake_st_ok.captions)
+    assert any("向量模型：fake-embedding" in c for c in fake_st_ok.captions)
+    assert any("最相關 AML 參考指引" in w for w in fake_st_ok.texts)
+    assert any("最相似本機歷史案件" in w for w in fake_st_ok.texts)

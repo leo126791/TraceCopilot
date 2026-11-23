@@ -17,7 +17,13 @@ import streamlit.components.v1 as components
 
 from tracecopilot.config import AppConfig, ConfigError, load_config
 from tracecopilot.domain import Chain, PipelineResult
-from tracecopilot.pipeline import list_saved_cases, load_case_result, run_investigation
+from tracecopilot.pipeline import (
+    RetrievalSummary,
+    list_saved_cases,
+    load_case_result,
+    retrieve_case_references,
+    run_investigation,
+)
 from tracecopilot.report import FIXED_FOOTER_DISCLAIMER
 from tracecopilot.ui.viewmodels import (
     NodeDetailView,
@@ -26,6 +32,7 @@ from tracecopilot.ui.viewmodels import (
     build_graph_legend_items,
     build_llm_display_sections,
     build_node_details_map,
+    build_retrieval_rows,
     build_transactions_rows,
     build_ui_env,
     format_coverage_summary,
@@ -37,7 +44,7 @@ _CHAIN_OPTIONS: dict[str, Chain] = {
     "Bitcoin": Chain.BITCOIN,
 }
 _CHAIN_LABELS: dict[Chain, str] = {v: k for k, v in _CHAIN_OPTIONS.items()}
-_LLM_PROVIDER_OPTIONS: tuple[str, ...] = ("none", "gemini", "openai")
+_LLM_PROVIDER_OPTIONS: tuple[str, ...] = ("none", "iai", "gemini", "openai")
 _NON_SECRET_ENV_KEYS: tuple[str, ...] = (
     "ETHERSCAN_BASE_URL",
     "ETHERSCAN_RPS",
@@ -153,7 +160,82 @@ def _execute_investigation(
         st.session_state["pipeline_result"] = new_result
 
 
-def _render_result(result: PipelineResult) -> None:
+def _render_semantic_retrieval_section(
+    *,
+    result: PipelineResult,
+    base_cfg: AppConfig | None,
+    llm_provider: str,
+    llm_api_key: str,
+) -> None:
+    if result.bundle is None or base_cfg is None:
+        return
+    case_id = result.bundle.case_id
+    st.divider()
+    st.subheader("AML 參考指引與歷史相似案件檢索（Embedding + Reranker）")
+    st.caption(
+        "僅使用向量檢索與語意重排序比對本機 AML 參考指引及已保存歷史案件供專責人員複核，"
+        "不影響規則引擎分數、確定性偵測與證據核對結果。"
+    )
+
+    if st.button(
+        "檢索相關 AML 指引與相似歷史案件",
+        key=f"semantic_retrieve_{case_id}",
+    ):
+        if llm_provider == "none" or not llm_api_key.strip():
+            st.warning("請先於左側選擇支援向量檢索之提供者（例如 iai）並輸入您的 API Key。")
+        else:
+            try:
+                runtime_cfg = load_config(
+                    env=build_ui_env(
+                        base_cfg=base_cfg,
+                        etherscan_api_key="",
+                        llm_provider=llm_provider,
+                        llm_api_key=llm_api_key,
+                    )
+                )
+                with st.spinner("正在透過 Embedding 與 Reranker 檢索本機指引與相似歷史案件..."):
+                    summary = retrieve_case_references(result, runtime_cfg)
+                cache = dict(st.session_state.get("retrieval_by_case", {}))
+                cache[case_id] = summary
+                st.session_state["retrieval_by_case"] = cache
+            except ConfigError as exc:
+                st.error(f"語意檢索失敗：{exc}")
+
+    cached_map = st.session_state.get("retrieval_by_case", {})
+    cached_summary: object = cached_map.get(case_id) if isinstance(cached_map, dict) else None
+    if not isinstance(cached_summary, RetrievalSummary):
+        return
+
+    rerank_desc = (
+        f" ＋ 重排模型：{cached_summary.reranker_model}"
+        if cached_summary.used_reranker and cached_summary.reranker_model
+        else "（僅向量餘弦排序）"
+    )
+    st.caption(f"向量模型：{cached_summary.embedding_model}{rerank_desc}")
+    st.caption(f"檢索特徵摘要：{cached_summary.query_text}")
+    for warn in cached_summary.warnings:
+        st.info(warn)
+
+    aml_rows = build_retrieval_rows(cached_summary.aml_matches)
+    if aml_rows:
+        st.write("**最相關 AML 參考指引（供人工複核參考，非正式法規認定）**")
+        st.dataframe(pd.DataFrame(aml_rows), use_container_width=True, hide_index=True)
+
+    case_rows = build_retrieval_rows(cached_summary.case_matches)
+    if case_rows:
+        st.write("**最相似本機歷史案件（data/cases/）**")
+        st.dataframe(pd.DataFrame(case_rows), use_container_width=True, hide_index=True)
+    else:
+        st.info("本機尚無其他已保存歷史案件可供語意比對。")
+
+
+def _render_result(
+    result: PipelineResult,
+    *,
+    base_cfg: AppConfig | None = None,
+    llm_provider: str = "none",
+    llm_api_key: str = "",
+) -> None:
     if result.status == "failed":
         st.error("本次查詢無法完成，請檢視下列錯誤說明：")
         for warn in result.warnings:
@@ -219,6 +301,13 @@ def _render_result(result: PipelineResult) -> None:
             st.subheader("待確認事項（供專責人員複核）")
             for item in llm_view.review_items:
                 st.write(f"- {item}")
+
+        _render_semantic_retrieval_section(
+            result=result,
+            base_cfg=base_cfg,
+            llm_provider=llm_provider,
+            llm_api_key=llm_api_key,
+        )
 
     with tab_graph:
         st.subheader("資金流向圖譜")
@@ -308,7 +397,7 @@ def _render_result(result: PipelineResult) -> None:
     st.caption(FIXED_FOOTER_DISCLAIMER)
 
 
-def _render_sidebar(base_cfg: AppConfig) -> None:
+def _render_sidebar(base_cfg: AppConfig) -> tuple[str, str]:
     pending_addr = st.session_state.pop("pending_investigate_address", None)
     pending_chain = st.session_state.pop("pending_investigate_chain", None)
     if isinstance(pending_addr, str) and pending_addr.strip():
@@ -340,7 +429,14 @@ def _render_sidebar(base_cfg: AppConfig) -> None:
                 placeholder="請輸入對應之 LLM API Key",
                 key="llm_api_key_input",
             )
-            st.caption("提醒：啟用前須先於 config/models.toml 填入已查證之 model 與 verified_on。")
+            if llm_provider == "iai":
+                st.caption(
+                    "高科大 IAI AI Hub 支援對話紅旗解釋與 Embedding／Reranker 語意檢索；模型與端點取自 config/models.toml。"
+                )
+            else:
+                st.caption(
+                    "提醒：啟用前須先於 config/models.toml 填入已查證之 model 與 verified_on。"
+                )
 
         st.divider()
         st.header("查詢參數")
@@ -395,6 +491,8 @@ def _render_sidebar(base_cfg: AppConfig) -> None:
         st.caption(f"LLM 模式：{llm_provider}")
         st.caption(FIXED_FOOTER_DISCLAIMER)
 
+    return llm_provider, llm_api_key
+
 
 def main() -> None:
     """Streamlit application entrypoint."""
@@ -409,11 +507,16 @@ def main() -> None:
         st.caption(FIXED_FOOTER_DISCLAIMER)
         return
 
-    _render_sidebar(base_cfg)
+    llm_provider, llm_api_key = _render_sidebar(base_cfg)
 
     current_result = st.session_state.get("pipeline_result")
     if isinstance(current_result, PipelineResult):
-        _render_result(current_result)
+        _render_result(
+            current_result,
+            base_cfg=base_cfg,
+            llm_provider=llm_provider,
+            llm_api_key=llm_api_key,
+        )
     else:
         st.info("請於左側自行輸入所需 API Key 與目標地址執行分析，或載入本機已保存案件。")
         st.caption(FIXED_FOOTER_DISCLAIMER)

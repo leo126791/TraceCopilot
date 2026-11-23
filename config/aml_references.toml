@@ -1,0 +1,51 @@
+# 本機 AML 參考指引知識庫（PROVISIONAL — 供 Embedding + Reranker 語意檢索輔助參考）
+# 注意：本檔案內容為中性整理之公開防制洗錢態樣參考重點，非正式法規條文或主管機關核定清單；
+# 專責人員於正式 STR 申報前仍須對照最新法規原文與機構內部規範複核。
+
+[[references]]
+id = "REF-FATF-VA-SMURFING"
+title = "多筆小額拆分移轉（疑似 Smurfing／結構化分散）"
+source = "FATF Virtual Assets Red Flag Indicators（摘要參考，PROVISIONAL）"
+pattern_hint = "smurfing"
+provisional = true
+summary = "單一地址於短時間內將資產拆分成多筆近似小額，接續轉入多個無先前互動紀錄之新接收地址，常見於規避單筆門檻或製造分層追蹤困難之情境；須結合資金來源、時間密度與接收端後續流向人工複核。"
+
+[[references]]
+id = "REF-FATF-VA-AGGREGATION"
+title = "多來源快速歸集至單一集中地址（疑似 Rapid Aggregation）"
+source = "FATF Virtual Assets Red Flag Indicators（摘要參考，PROVISIONAL）"
+pattern_hint = "rapid_aggregation"
+provisional = true
+summary = "短時間內由多個獨立來源地址密集轉入同一目標地址，呈現明顯星狀匯聚特徵；可能對應收款集中歸集地址（啟發式），也可能屬於正常商戶或活動收款，須進一步檢視來源關聯與後續出金路徑。"
+
+[[references]]
+id = "REF-FATF-VA-PASSTHROUGH"
+title = "高比例快進快出（疑似 Pass-Through／中繼轉手）"
+source = "FATF Virtual Assets Red Flag Indicators（摘要參考，PROVISIONAL）"
+pattern_hint = "pass_through"
+provisional = true
+summary = "地址收到轉入資金後於極短時間窗口內，將相近比例金額幾乎全額轉出至下一層地址，停留時間極短且幾乎無留存餘額，呈現中繼過水特徵；須與正常自動化錢包轉帳或合約路由區分。"
+
+[[references]]
+id = "REF-FATF-VA-PEELCHAIN"
+title = "連續剝離鏈移轉（疑似 Peel Chain）"
+source = "FATF Virtual Assets Red Flag Indicators（摘要參考，PROVISIONAL）"
+pattern_hint = "peel_chain"
+provisional = true
+summary = "於比特幣 UTXO 或帳戶鏈上連續多跳移轉大額資金，每一跳剝離一小部分金額至不同接收地址、其餘較大額找零持續往前推進；此類鏈式分流常用於逐步分散移轉，但亦需排除交易所批次找零錢包之正常運作。"
+
+[[references]]
+id = "REF-TW-VASP-STABLECOIN"
+title = "穩定幣高頻跨地址移轉與異常代幣互動提示"
+source = "VASP 洗錢防制實務查核參考重點（PROVISIONAL）"
+pattern_hint = "general"
+provisional = true
+summary = "針對 USDT、USDC 等穩定幣於短時間內進行高頻小額分散或快速歸集，且伴隨異常名稱或零額空投代幣互動時，複核人員宜將穩定幣主資金流與垃圾空投雜訊分離檢視，並逐筆核對 TxHash 與區塊時間。"
+
+[[references]]
+id = "REF-TW-STR-REVIEW"
+title = "可疑交易申報（STR）初審佐證與涵蓋範圍檢核"
+source = "內部輔助初審作業檢核指引（PROVISIONAL）"
+pattern_hint = "general"
+provisional = true
+summary = "撰擬 STR 初審草稿時，所有金額、時間與地址敘述均須對應可驗證之鏈上 TxHash，並清楚揭露查詢筆數上限、分頁是否完整（complete 旗標）及時間區間；鏈上追蹤結果僅供輔助，不得取代專責人員之實質審查與法遵核定。"
