@@ -31,6 +31,9 @@ class GeminiLLMClient:
         self._debug_dump = debug_dump
         self._data_dir = data_dir
 
+    def _use_vertex_express(self) -> bool:
+        return bool(self._api_key and self._api_key.startswith("AQ."))
+
     def _get_client(self, timeout_s: float) -> Any:
         if self._sdk_client is not None:
             return self._sdk_client
@@ -39,6 +42,7 @@ class GeminiLLMClient:
 
         timeout_ms = max(1, int(timeout_s * 1000))
         return genai.Client(
+            vertexai=self._use_vertex_express(),
             api_key=self._api_key,
             http_options=types.HttpOptions(timeout=timeout_ms),
         )

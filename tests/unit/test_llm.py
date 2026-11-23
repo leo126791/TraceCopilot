@@ -342,6 +342,13 @@ def test_factory_creates_none_gemini_and_openai_clients(tmp_path: Path) -> None:
     )
     gemini_client = create_llm_client(gemini_cfg, data_dir=tmp_path)
     assert isinstance(gemini_client, GeminiLLMClient)
+    assert gemini_client._use_vertex_express() is False
+
+    vertex_express_client = GeminiLLMClient(
+        model="gemini-3.1-flash-lite",
+        api_key="AQ.dummy-vertex-express-key",
+    )
+    assert vertex_express_client._use_vertex_express() is True
 
     openai_cfg = LLMConfig(
         provider="openai",

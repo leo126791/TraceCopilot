@@ -549,13 +549,13 @@ def test_app_requires_user_supplied_api_keys_and_never_uses_env_fallback(
     assert called[0].data_sources.require_etherscan_api_key() == user_key_val
     assert user_key_val not in "\n".join(fake_st_with_key.texts)
 
-    # 3. Enabling LLM provider without verified model / key shows clear ConfigError.
+    # 3. Enabling LLM provider without API key (gemini) or unverified model (openai) shows ConfigError.
     called.clear()
     fake_st_llm_err = _FakeStreamlit(
         chain_choice="Bitcoin",
         address_input=BTC_TARGET,
         llm_provider_choice="gemini",
-        llm_key_input="user-llm-val",
+        llm_key_input="",
         clicked_buttons={"執行鏈上金流分析"},
     )
     monkeypatch.setattr(ui_app, "st", fake_st_llm_err)

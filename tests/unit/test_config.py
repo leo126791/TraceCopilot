@@ -178,11 +178,24 @@ min_total_amount = "1000.00"
     assert smurf.params["min_total_amount"] == "1000.00"
 
 
-def test_rejects_todo_model_when_provider_enabled() -> None:
+def test_rejects_todo_model_when_provider_enabled(tmp_path: Path) -> None:
+    todo_models = tmp_path / "todo_models.toml"
+    todo_models.write_text(
+        """
+[providers.gemini]
+model = "TODO"
+verified_on = ""
+max_input_items = 50
+max_output_tokens = 2000
+timeout_s = 60
+""".strip()
+        + "\n",
+        encoding="utf-8",
+    )
     with pytest.raises(ConfigError, match="TODO"):
         load_config(
             env={"LLM_PROVIDER": "gemini", "LLM_API_KEY": "dummy-token"},
-            models_path=DEFAULT_MODELS_TOML,
+            models_path=todo_models,
             rules_path=DEFAULT_RULES_TOML,
         )
 

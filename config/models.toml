@@ -1,7 +1,7 @@
 # model 與 verified_on 由人類對照官方文件後填寫，agent 不得猜測或補值。
 [providers.gemini]
-model = "TODO"
-verified_on = ""            # YYYY-MM-DD
+model = "gemini-3.1-flash-lite"
+verified_on = "2026-11-23"  # YYYY-MM-DD（由人類指定並於 2026-11-23 查證官方文件）
 max_input_items = 50
 max_output_tokens = 2000
 timeout_s = 60
