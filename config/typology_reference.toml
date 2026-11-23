@@ -1,0 +1,24 @@
+# 疑似態樣中文名稱與內部申報欄位對照表（PROVISIONAL）
+# 依 SKILL.md §4-A-3、§8 與 references/llm-integration.md §4：
+# 本對照表由專責人員維護，程式依 Finding.pattern 查表帶入報告；LLM 不得自行編造法規條文或態樣編號。
+# 目前欄位標記為 PROVISIONAL，待合規與法遵專責人員審核後填入實際機構內部對照編號並改為 provisional = false。
+
+[patterns.smurfing]
+display_name_zh = "疑似拆分打散（Smurfing）"
+reference_code = "PROVISIONAL-待專責人員確認內部態樣編號"
+provisional = true
+
+[patterns.rapid_aggregation]
+display_name_zh = "疑似快速歸集（Rapid Aggregation）"
+reference_code = "PROVISIONAL-待專責人員確認內部態樣編號"
+provisional = true
+
+[patterns.pass_through]
+display_name_zh = "疑似快進快出（Pass-Through）"
+reference_code = "PROVISIONAL-待專責人員確認內部態樣編號"
+provisional = true
+
+[patterns.peel_chain]
+display_name_zh = "疑似剝離鏈移轉（Peel Chain）"
+reference_code = "PROVISIONAL-待專責人員確認內部態樣編號"
+provisional = true

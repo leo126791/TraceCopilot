@@ -1,0 +1,353 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <title>TraceCopilot STR 初審草稿 - {{ case_id }}</title>
+  <style>
+    {% if bundled_font_uri %}
+    @font-face {
+      font-family: "TraceCopilotCJK";
+      src: url("{{ bundled_font_uri }}");
+    }
+    {% endif %}
+    @page {
+      size: A4;
+      margin: 18mm 16mm 22mm 16mm;
+      @bottom-left {
+        content: "{{ footer_disclaimer }}";
+        font-size: 8.5pt;
+        color: #475569;
+      }
+      @bottom-right {
+        content: "第 " counter(page) " / " counter(pages) " 頁";
+        font-size: 8.5pt;
+        color: #475569;
+      }
+    }
+    body {
+      font-family: {% if bundled_font_uri %}"TraceCopilotCJK", {% endif %}"Noto Sans CJK TC", "Noto Sans TC", "Microsoft JhengHei", "PingFang TC", sans-serif;
+      font-size: 9.5pt;
+      line-height: 1.5;
+      color: #0f172a;
+      margin: 0;
+    }
+    header {
+      border-bottom: 2px solid #1e293b;
+      padding-bottom: 8px;
+      margin-bottom: 14px;
+    }
+    h1 {
+      font-size: 15pt;
+      margin: 0 0 4px 0;
+      color: #0f172a;
+    }
+    .subtitle {
+      font-size: 8.5pt;
+      color: #475569;
+      margin: 0;
+    }
+    h2 {
+      font-size: 11.5pt;
+      color: #1e293b;
+      border-left: 4px solid #1d4ed8;
+      padding-left: 8px;
+      margin: 16px 0 8px 0;
+    }
+    h3 {
+      font-size: 10pt;
+      color: #334155;
+      margin: 10px 0 6px 0;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 8px 0 12px 0;
+      font-size: 8.5pt;
+      table-layout: fixed;
+      word-wrap: break-word;
+    }
+    th, td {
+      border: 1px solid #cbd5e1;
+      padding: 5px 6px;
+      text-align: left;
+      vertical-align: top;
+    }
+    th {
+      background-color: #f1f5f9;
+      color: #1e293b;
+      font-weight: 600;
+    }
+    .mono {
+      font-family: "Consolas", "Courier New", monospace;
+      font-size: 7.8pt;
+      word-break: break-all;
+    }
+    .badge {
+      display: inline-block;
+      padding: 1px 6px;
+      border-radius: 3px;
+      font-size: 8pt;
+      font-weight: 600;
+    }
+    .badge-ok { background: #dcfce7; color: #166534; }
+    .badge-warn { background: #fef3c7; color: #92400e; }
+    .badge-review { background: #fee2e2; color: #991b1b; }
+    .callout {
+      border: 1px solid #cbd5e1;
+      background: #f8fafc;
+      padding: 8px 10px;
+      margin: 8px 0;
+      border-radius: 4px;
+    }
+    .callout-warn {
+      border-color: #f59e0b;
+      background: #fffbeb;
+    }
+    .signoff-grid td {
+      height: 36px;
+    }
+    footer.doc-footer {
+      margin-top: 18px;
+      padding-top: 8px;
+      border-top: 1px solid #94a3b8;
+      font-size: 8.5pt;
+      color: #475569;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>可疑交易初審草稿（欄位對照輔助文書）</h1>
+    <p class="subtitle">本文件為規則引擎與證據核對產出之初審草稿，不宣稱符合任何主管機關正式申報書表格式。</p>
+  </header>
+
+  <section>
+    <h2>1. 案件摘要</h2>
+    <table>
+      <tbody>
+        <tr>
+          <th style="width: 24%;">案件編號</th>
+          <td style="width: 26%;">{{ case_id }}</td>
+          <th style="width: 24%;">區塊鏈別</th>
+          <td style="width: 26%;">{{ chain_label }}</td>
+        </tr>
+        <tr>
+          <th>查詢目標地址</th>
+          <td colspan="3" class="mono">{{ target_address }}</td>
+        </tr>
+        <tr>
+          <th>規則引擎風險分數</th>
+          <td><strong>{{ risk_score }} / 100</strong>（由確定性規則計算）</td>
+          <th>產製時間</th>
+          <td>{{ generated_at_taipei }}</td>
+        </tr>
+        <tr>
+          <th>偵測態樣數／交易筆數</th>
+          <td>{{ findings | length }} 項態樣 ／ {{ tx_rows | length }} 筆交易</td>
+          <th>LLM 輔助說明狀態</th>
+          <td>{{ llm_status_zh }}</td>
+        </tr>
+      </tbody>
+    </table>
+
+    {% if verified_summary_zh %}
+    <div class="callout">
+      <span class="badge badge-ok">已核對</span>
+      <strong>LLM 輔助摘要：</strong>{{ verified_summary_zh }}
+    </div>
+    {% endif %}
+  </section>
+
+  <section>
+    <h2>2. 異常態樣</h2>
+    {% if finding_rows %}
+    <table>
+      <thead>
+        <tr>
+          <th style="width: 22%;">疑似態樣</th>
+          <th style="width: 24%;">欄位對照編號</th>
+          <th style="width: 10%;">權重</th>
+          <th style="width: 24%;">觸發參數（程式計算）</th>
+          <th style="width: 20%;">佐證 TxHash</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in finding_rows %}
+        <tr>
+          <td>
+            {{ row.display_name_zh }}<br>
+            <span class="mono">{{ row.pattern }} ({{ row.rule_version }})</span>
+            {% if row.provisional %}
+            <br><span class="badge badge-warn">PROVISIONAL 暫定閾值</span>
+            {% endif %}
+          </td>
+          <td>{{ row.reference_code }}</td>
+          <td>{{ row.score_contribution }}</td>
+          <td>{{ row.params_summary }}</td>
+          <td class="mono">
+            {% for h in row.tx_hashes %}
+              <div>{{ h }}</div>
+            {% endfor %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <p>依目前設定之確定性規則，本查詢範圍內未觸發異常態樣。</p>
+    {% endif %}
+
+    {% if verified_red_flags %}
+    <h3>經證據核對之 LLM 輔助說明（已核對）</h3>
+    {% for rf in verified_red_flags %}
+    <div class="callout">
+      <span class="badge badge-ok">已核對</span>
+      <strong>{{ rf.display_name_zh }}</strong>：{{ rf.explanation_zh }}
+      <div class="mono">引用 TxHash：{{ rf.tx_hashes | join(", ") }}</div>
+    </div>
+    {% endfor %}
+    {% endif %}
+
+    {% if unverified_red_flags %}
+    <h3>未通過證據核對之 LLM 項目（待人工複核）</h3>
+    <p>下列項目未通過確定性證據核對，依安全規範不列入已核對說明，請專責人員逕以交易佐證資料人工複核：</p>
+    <ul>
+      {% for urf in unverified_red_flags %}
+      <li>
+        <span class="badge badge-review">待人工複核</span>
+        紅旗 #{{ urf.index }}（{{ urf.pattern }}）— 判定：{{ urf.verdict }}；原因：{{ urf.reasons_text }}
+      </li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+  </section>
+
+  <section>
+    <h2>3. 交易佐證（TxHash）</h2>
+    {% if tx_rows %}
+    <table>
+      <thead>
+        <tr>
+          <th style="width: 24%;">TxHash</th>
+          <th style="width: 17%;">時間（UTC+8）</th>
+          <th style="width: 21%;">來源（From / Inputs）</th>
+          <th style="width: 21%;">去向（To / Outputs）</th>
+          <th style="width: 17%;">資產與金額</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for tx in tx_rows %}
+        <tr>
+          <td class="mono">{{ tx.tx_hash }}{% if tx.log_index is not none %} (log #{{ tx.log_index }}){% endif %}</td>
+          <td>{{ tx.time_taipei }}</td>
+          <td class="mono">{{ tx.from_summary }}</td>
+          <td class="mono">{{ tx.to_summary }}</td>
+          <td>{{ tx.amount_summary }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <p>本查詢範圍內無交易紀錄。</p>
+    {% endif %}
+  </section>
+
+  <section>
+    <h2>4. 資料來源與擷取時間</h2>
+    {% if provenance_rows %}
+    <table>
+      <thead>
+        <tr>
+          <th style="width: 30%;">資料來源 API</th>
+          <th style="width: 25%;">擷取時間（UTC+8）</th>
+          <th style="width: 45%;">原始回應稽核參照（raw_ref）</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for p in provenance_rows %}
+        <tr>
+          <td class="mono">{{ p.source_api }}</td>
+          <td>{{ p.fetched_at_taipei }}</td>
+          <td class="mono">{{ p.raw_ref }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <p>無交易紀錄可彙整來源參照（查詢鏈別：{{ chain_label }}）。</p>
+    {% endif %}
+    {% if show_etherscan_attribution %}
+    <p><strong>資料來源標示：</strong>Powered by Etherscan</p>
+    {% endif %}
+  </section>
+
+  <section>
+    <h2>5. 資料涵蓋範圍</h2>
+    <div class="callout{% if not coverage_complete %} callout-warn{% endif %}">
+      <div>請求上限：{{ coverage_requested }} 筆 ／ 實際納入：{{ coverage_returned }} 筆 ／ 完整度：
+        {% if coverage_complete %}
+          <span class="badge badge-ok">完整（complete=True）</span>
+        {% else %}
+          <span class="badge badge-warn">部分／截斷（complete=False，須人工留意未涵蓋區段）</span>
+        {% endif %}
+      </div>
+      <div>涵蓋時間區間：{{ coverage_oldest_taipei }} ～ {{ coverage_newest_taipei }}</div>
+      {% if coverage_notes %}
+      <ul>
+        {% for note in coverage_notes %}
+        <li>{{ note }}</li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+    </div>
+  </section>
+
+  <section>
+    <h2>6. 待確認事項</h2>
+    {% if review_items %}
+    <ul>
+      {% for item in review_items %}
+      <li>{{ item }}</li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p>目前無額外自動化提示之待確認事項；仍須經專責人員複核確認全部證據與申報適格性。</p>
+    {% endif %}
+  </section>
+
+  <section>
+    <h2>7. 簽核欄位</h2>
+    <table class="signoff-grid">
+      <thead>
+        <tr>
+          <th style="width: 20%;">職責</th>
+          <th style="width: 25%;">人員簽章</th>
+          <th style="width: 20%;">日期</th>
+          <th style="width: 35%;">複核意見</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>初審專責人員</td>
+          <td></td>
+          <td></td>
+          <td></td>
+        </tr>
+        <tr>
+          <td>覆核主管</td>
+          <td></td>
+          <td></td>
+          <td></td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <footer class="doc-footer">
+    <div><strong>{{ footer_disclaimer }}</strong></div>
+    {% if show_etherscan_attribution %}
+    <div>Powered by Etherscan</div>
+    {% endif %}
+  </footer>
+</body>
+</html>
