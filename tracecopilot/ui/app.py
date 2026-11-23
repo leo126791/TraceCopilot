@@ -8,6 +8,7 @@ Presentation-only entrypoint (``make run``):
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pandas as pd
@@ -22,6 +23,7 @@ from tracecopilot.ui.viewmodels import (
     build_findings_rows,
     build_llm_display_sections,
     build_transactions_rows,
+    build_ui_env,
     format_coverage_summary,
 )
 
@@ -29,6 +31,27 @@ _CHAIN_OPTIONS: dict[str, Chain] = {
     "Ethereum": Chain.ETHEREUM,
     "Bitcoin": Chain.BITCOIN,
 }
+_LLM_PROVIDER_OPTIONS: tuple[str, ...] = ("none", "gemini", "openai")
+_NON_SECRET_ENV_KEYS: tuple[str, ...] = (
+    "ETHERSCAN_BASE_URL",
+    "ETHERSCAN_RPS",
+    "BLOCKSTREAM_BASE_URL",
+    "BLOCKSTREAM_RPS",
+    "HTTP_TIMEOUT_S",
+    "HTTP_MAX_RETRIES",
+    "LOG_LEVEL",
+    "LLM_DEBUG_DUMP",
+    "TRACECOPILOT_DATA_DIR",
+)
+
+
+def load_base_config() -> AppConfig:
+    """Load non-secret base settings only; API keys must be entered by the user in the UI."""
+    non_secret_env = {k: os.environ[k] for k in _NON_SECRET_ENV_KEYS if k in os.environ}
+    non_secret_env["ETHERSCAN_API_KEY"] = ""
+    non_secret_env["LLM_PROVIDER"] = "none"
+    non_secret_env["LLM_API_KEY"] = ""
+    return load_config(env=non_secret_env)
 
 
 def _render_result(result: PipelineResult) -> None:
@@ -139,28 +162,63 @@ def _render_result(result: PipelineResult) -> None:
     st.caption(FIXED_FOOTER_DISCLAIMER)
 
 
-def _render_sidebar(cfg: AppConfig) -> None:
+def _render_sidebar(base_cfg: AppConfig) -> None:
     with st.sidebar:
+        st.header("API 金鑰設定（僅限本次工作階段）")
+        st.caption(
+            "金鑰須由您自行輸入，僅保存於本次瀏覽器工作階段記憶體中，不寫入硬碟或案件 JSON。"
+        )
+        etherscan_api_key = st.text_input(
+            "Etherscan API Key（查詢 Ethereum 必填）",
+            type="password",
+            placeholder="請輸入您自己的 Etherscan V2 API Key",
+        )
+        llm_provider = st.selectbox("LLM 輔助解釋提供者", list(_LLM_PROVIDER_OPTIONS))
+        llm_api_key = ""
+        if llm_provider != "none":
+            llm_api_key = st.text_input(
+                "LLM API Key（啟用 LLM 必填）",
+                type="password",
+                placeholder="請輸入對應之 LLM API Key",
+            )
+            st.caption("提醒：啟用前須先於 config/models.toml 填入已查證之 model 與 verified_on。")
+
+        st.divider()
         st.header("查詢參數")
         chain_label = st.selectbox("區塊鏈別（MVP）", list(_CHAIN_OPTIONS.keys()))
         address = st.text_input("目標鏈上地址", placeholder="0x... 或 bc1q... / 1... / 3...")
         limit = st.slider("擷取最近交易筆數上限", min_value=20, max_value=50, value=50)
 
         if st.button("執行鏈上金流分析", type="primary"):
+            selected_chain = _CHAIN_OPTIONS[chain_label]
             if not address.strip():
                 st.error("請輸入有效的以太坊或比特幣地址。")
+            elif selected_chain == Chain.ETHEREUM and not etherscan_api_key.strip():
+                st.error("查詢 Ethereum 須先於上方輸入您自己的 Etherscan API Key。")
             else:
-                with st.spinner("正在擷取交易並執行規則偵測與證據核對..."):
-                    st.session_state["pipeline_result"] = run_investigation(
-                        _CHAIN_OPTIONS[chain_label],
-                        address.strip(),
-                        cfg,
-                        limit=limit,
+                try:
+                    runtime_cfg = load_config(
+                        env=build_ui_env(
+                            base_cfg=base_cfg,
+                            etherscan_api_key=etherscan_api_key,
+                            llm_provider=llm_provider,
+                            llm_api_key=llm_api_key,
+                        )
                     )
+                except ConfigError as exc:
+                    st.error(f"API 或模型設定驗證失敗：{exc}")
+                else:
+                    with st.spinner("正在擷取交易並執行規則偵測與證據核對..."):
+                        st.session_state["pipeline_result"] = run_investigation(
+                            selected_chain,
+                            address.strip(),
+                            runtime_cfg,
+                            limit=limit,
+                        )
 
         st.divider()
         st.subheader("本機已保存案件（data/cases/）")
-        saved_paths = list_saved_cases(cfg.data_dir)
+        saved_paths = list_saved_cases(base_cfg.data_dir)
         if saved_paths:
             path_by_name = {p.name: p for p in saved_paths}
             selected_name = st.selectbox("選擇本機案件 JSON", list(path_by_name.keys()))
@@ -170,7 +228,7 @@ def _render_sidebar(cfg: AppConfig) -> None:
             st.caption("尚無已保存之本機案件紀錄。")
 
         st.divider()
-        st.caption(f"LLM 模式：{cfg.llm.provider}")
+        st.caption(f"LLM 模式：{llm_provider}")
         st.caption(FIXED_FOOTER_DISCLAIMER)
 
 
@@ -181,19 +239,19 @@ def main() -> None:
     st.caption("規則偵測 × 證據核對（Grounding）× 資金圖譜 × STR 初審草稿（輔助專責人員複核）")
 
     try:
-        cfg = load_config()
+        base_cfg = load_base_config()
     except ConfigError as exc:
-        st.error(f"系統設定錯誤，請檢查環境變數與 config/*.toml：{exc}")
+        st.error(f"系統設定錯誤，請檢查 config/*.toml：{exc}")
         st.caption(FIXED_FOOTER_DISCLAIMER)
         return
 
-    _render_sidebar(cfg)
+    _render_sidebar(base_cfg)
 
     current_result = st.session_state.get("pipeline_result")
     if isinstance(current_result, PipelineResult):
         _render_result(current_result)
     else:
-        st.info("請於左側輸入 Ethereum 或 Bitcoin 地址執行分析，或載入本機已保存案件。")
+        st.info("請於左側自行輸入所需 API Key 與目標地址執行分析，或載入本機已保存案件。")
         st.caption(FIXED_FOOTER_DISCLAIMER)
 
 

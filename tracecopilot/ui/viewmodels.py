@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+from tracecopilot.config import AppConfig
 from tracecopilot.domain import (
     BtcTransaction,
     CaseBundle,
@@ -216,3 +217,27 @@ def build_llm_display_sections(result: PipelineResult) -> LLMDisplaySections:
         unverified_flags=tuple(unverified_flags),
         review_items=tuple(grounding.review_items),
     )
+
+
+def build_ui_env(
+    *,
+    base_cfg: AppConfig,
+    etherscan_api_key: str,
+    llm_provider: str,
+    llm_api_key: str,
+) -> dict[str, str]:
+    """Build an explicit env mapping using ONLY user-entered UI keys (no ``.env`` fallback)."""
+    return {
+        "ETHERSCAN_API_KEY": etherscan_api_key.strip(),
+        "ETHERSCAN_BASE_URL": base_cfg.data_sources.etherscan_base_url,
+        "ETHERSCAN_RPS": str(base_cfg.data_sources.etherscan_rps),
+        "BLOCKSTREAM_BASE_URL": base_cfg.data_sources.blockstream_base_url,
+        "BLOCKSTREAM_RPS": str(base_cfg.data_sources.blockstream_rps),
+        "HTTP_TIMEOUT_S": str(base_cfg.data_sources.http_timeout_s),
+        "HTTP_MAX_RETRIES": str(base_cfg.data_sources.http_max_retries),
+        "LLM_PROVIDER": llm_provider,
+        "LLM_API_KEY": llm_api_key.strip(),
+        "LOG_LEVEL": base_cfg.log_level,
+        "LLM_DEBUG_DUMP": "1" if base_cfg.llm.debug_dump else "0",
+        "TRACECOPILOT_DATA_DIR": str(base_cfg.data_dir),
+    }

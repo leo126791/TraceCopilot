@@ -37,6 +37,7 @@ from tracecopilot.ui import (
     build_findings_rows,
     build_llm_display_sections,
     build_transactions_rows,
+    build_ui_env,
     format_coverage_summary,
 )
 
@@ -182,6 +183,9 @@ class _FakeStreamlit:
         *,
         chain_choice: str = "Ethereum",
         address_input: str = "",
+        etherscan_key_input: str = "",
+        llm_provider_choice: str = "none",
+        llm_key_input: str = "",
         clicked_buttons: set[str] | None = None,
         selected_saved_file: str | None = None,
     ) -> None:
@@ -189,6 +193,9 @@ class _FakeStreamlit:
         self.sidebar = self
         self._chain_choice = chain_choice
         self._address_input = address_input
+        self._etherscan_key_input = etherscan_key_input
+        self._llm_provider_choice = llm_provider_choice
+        self._llm_key_input = llm_key_input
         self._clicked = clicked_buttons or set()
         self._selected_saved = selected_saved_file
 
@@ -200,6 +207,7 @@ class _FakeStreamlit:
         self.captions: list[str] = []
         self.metrics: list[tuple[str, Any]] = []
         self.selectboxes: list[tuple[str, list[str]]] = []
+        self.text_inputs: list[tuple[str, dict[str, Any]]] = []
         self.downloads: list[tuple[str, bytes, str]] = []
         self.dataframes: list[Any] = []
 
@@ -260,11 +268,18 @@ class _FakeStreamlit:
         self.selectboxes.append((label, list(options)))
         if "區塊鏈" in label:
             return self._chain_choice
+        if "LLM" in label:
+            return self._llm_provider_choice
         if self._selected_saved and self._selected_saved in options:
             return self._selected_saved
         return options[0]
 
-    def text_input(self, _label: str, **_kwargs: Any) -> str:
+    def text_input(self, label: str, **kwargs: Any) -> str:
+        self.text_inputs.append((label, dict(kwargs)))
+        if "Etherscan" in label:
+            return self._etherscan_key_input
+        if "LLM" in label:
+            return self._llm_key_input
         return self._address_input
 
     def slider(self, _label: str, **_kwargs: Any) -> int:
@@ -387,12 +402,16 @@ def test_app_main_loads_saved_case_embeds_pyvis_and_offers_pdf_download(
 
     monkeypatch.setattr(ui_app, "st", fake_st)
     monkeypatch.setattr(ui_app, "components", fake_components)
-    monkeypatch.setattr(ui_app, "load_config", lambda: cfg)
+    monkeypatch.setattr(ui_app, "load_base_config", lambda: cfg)
 
     ui_app.main()
 
     # Chain selector only exposes MVP chains (Ethereum, Bitcoin — never Tron).
-    assert fake_st.selectboxes[0][1] == ["Ethereum", "Bitcoin"]
+    chain_sb = next(opts for lbl, opts in fake_st.selectboxes if "區塊鏈" in lbl)
+    assert chain_sb == ["Ethereum", "Bitcoin"]
+    # Etherscan API key input must be password-masked.
+    eth_input_kw = next(kw for lbl, kw in fake_st.text_inputs if "Etherscan" in lbl)
+    assert eth_input_kw.get("type") == "password"
     all_output = "\n".join(fake_st.texts)
     assert "已核對紅旗說明" in all_output
     assert "MUST_NOT_SHOW" not in all_output
@@ -412,7 +431,7 @@ def test_app_handles_config_error_failed_result_and_btc_legend(
     fake_st_err = _FakeStreamlit()
     monkeypatch.setattr(ui_app, "st", fake_st_err)
     monkeypatch.setattr(
-        ui_app, "load_config", lambda: (_ for _ in ()).throw(ConfigError("bad config"))
+        ui_app, "load_base_config", lambda: (_ for _ in ()).throw(ConfigError("bad config"))
     )
     ui_app.main()
     assert any("系統設定錯誤" in msg for msg in fake_st_err.errors)
@@ -431,7 +450,7 @@ def test_app_handles_config_error_failed_result_and_btc_legend(
         clicked_buttons={"執行鏈上金流分析"},
     )
     monkeypatch.setattr(ui_app, "st", fake_st_run)
-    monkeypatch.setattr(ui_app, "load_config", lambda: cfg)
+    monkeypatch.setattr(ui_app, "load_base_config", lambda: cfg)
     ui_app.main()
     assert any("請輸入有效" in msg for msg in fake_st_run.errors)
 
@@ -465,3 +484,83 @@ def test_app_handles_config_error_failed_result_and_btc_legend(
     assert "utxo_tx_hub" in btc_output
     assert "Powered by Etherscan" not in btc_output
     assert FIXED_FOOTER_DISCLAIMER in btc_output
+
+
+def test_app_requires_user_supplied_api_keys_and_never_uses_env_fallback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cfg = AppConfig(
+        data_sources=DataSourceConfig(),
+        llm=LLMConfig(provider="none"),
+        rules=RuleConfig(),
+        data_dir=tmp_path,
+    )
+
+    # build_ui_env passes explicit user values only.
+    env_map = build_ui_env(
+        base_cfg=cfg,
+        etherscan_api_key="  user-eth-val  ",
+        llm_provider="none",
+        llm_api_key="",
+    )
+    assert env_map["ETHERSCAN_API_KEY"] == "user-eth-val"
+    assert env_map["LLM_PROVIDER"] == "none"
+    assert env_map["LLM_API_KEY"] == ""
+
+    called: list[AppConfig] = []
+
+    def _fake_run(
+        chain: Chain,
+        address: str,
+        run_cfg: AppConfig,
+        *,
+        limit: int = 50,
+    ) -> PipelineResult:
+        called.append(run_cfg)
+        return _sample_evm_result()
+
+    monkeypatch.setattr(ui_app, "load_base_config", lambda: cfg)
+    monkeypatch.setattr(ui_app, "run_investigation", _fake_run)
+
+    # 1. Ethereum query without user-entered Etherscan API key -> blocked!
+    fake_st_missing_eth = _FakeStreamlit(
+        chain_choice="Ethereum",
+        address_input=TARGET_ETH,
+        etherscan_key_input="",
+        clicked_buttons={"執行鏈上金流分析"},
+    )
+    monkeypatch.setattr(ui_app, "st", fake_st_missing_eth)
+    ui_app.main()
+    assert not called
+    assert any("Etherscan API Key" in msg for msg in fake_st_missing_eth.errors)
+
+    # 2. Ethereum query WITH user-entered Etherscan API key -> runs with user's key, never prints it!
+    user_key_val = "user-entered-etherscan-val"
+    fake_st_with_key = _FakeStreamlit(
+        chain_choice="Ethereum",
+        address_input=TARGET_ETH,
+        etherscan_key_input=user_key_val,
+        clicked_buttons={"執行鏈上金流分析"},
+    )
+    monkeypatch.setattr(ui_app, "st", fake_st_with_key)
+    ui_app.main()
+    assert len(called) == 1
+    assert called[0].data_sources.require_etherscan_api_key() == user_key_val
+    assert user_key_val not in "\n".join(fake_st_with_key.texts)
+
+    # 3. Enabling LLM provider without verified model / key shows clear ConfigError.
+    called.clear()
+    fake_st_llm_err = _FakeStreamlit(
+        chain_choice="Bitcoin",
+        address_input=BTC_TARGET,
+        llm_provider_choice="gemini",
+        llm_key_input="user-llm-val",
+        clicked_buttons={"執行鏈上金流分析"},
+    )
+    monkeypatch.setattr(ui_app, "st", fake_st_llm_err)
+    ui_app.main()
+    assert not called
+    llm_input_kw = next(kw for lbl, kw in fake_st_llm_err.text_inputs if "LLM" in lbl)
+    assert llm_input_kw.get("type") == "password"
+    assert any("設定驗證失敗" in msg for msg in fake_st_llm_err.errors)
