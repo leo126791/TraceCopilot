@@ -1032,3 +1032,137 @@ def test_local_address_tag_storage_and_ui_integration(
     ui_app.main()
     assert PEER_ETH not in load_address_tags(tmp_path)
     assert any("已移除該地址之本機標籤" in s for s in fake_st.successes)
+
+
+def test_historical_bridge_txs_preserved_across_high_volume_hop(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tracecopilot.ui import collect_historical_bridge_txs
+
+    res_a = _sample_evm_result()
+    assert res_a.bundle is not None
+    third_eth = "0x" + "9" * 40
+
+    # Simulate hopping from TARGET_ETH -> PEER_ETH (high-volume hub whose newest txs omit TARGET_ETH).
+    hub_tx = EvmTransfer(
+        tx_hash="0x" + "f" * 64,
+        log_index=0,
+        block_time=T0,
+        from_addr=PEER_ETH,
+        to_addr=third_eth,
+        asset_symbol="USDT",
+        asset_contract="0xdac17f958d2ee523a2206206994597c13d831ec7",
+        decimals=6,
+        amount_raw="5000000",
+        amount=Decimal("5"),
+        provenance=_prov("etherscan_v2:tokentx"),
+    )
+    bundle_b = CaseBundle(
+        case_id="case-hub-b",
+        chain=Chain.ETHEREUM,
+        target_address=PEER_ETH,
+        transactions=[hub_tx],
+        coverage=Coverage(requested=50, returned=1, complete=False, oldest=T0, newest=T0, notes=[]),
+    )
+    graph_file = tmp_path / "hub.html"
+    graph_file.write_text("<html><body><div id='mynetwork'></div></body></html>", encoding="utf-8")
+    res_b = PipelineResult(
+        status="ok",
+        bundle=bundle_b,
+        findings=[],
+        risk_score=0,
+        graph_html_path=str(graph_file),
+    )
+
+    bridge = collect_historical_bridge_txs(
+        bundle_b,
+        [res_a.bundle],
+        previous_addresses=[TARGET_ETH],
+    )
+    assert len(bridge) == 1
+    assert bridge[0].tx_hash == TX_1
+
+    details = build_node_details_map(
+        bundle_b,
+        [],
+        previous_addresses=[TARGET_ETH],
+        bridge_transactions=bridge,
+    )
+    assert TARGET_ETH in details
+    assert details[TARGET_ETH].is_previous_target is True
+    assert details[TARGET_ETH].color == COLOR_PREVIOUS_TARGET
+    assert details[TARGET_ETH].role == "原先查詢地址（跨頁歷史關聯）"
+
+    html_out = inject_graph_node_inspector(
+        "<html><body></body></html>",
+        details,
+        bridge_transactions=bridge,
+    )
+    assert "tc-graph-bridge-data" in html_out
+    assert "bridge:evm:" in html_out
+    assert TARGET_ETH in html_out
+
+    # BTC UTXO bridge carry-over check
+    btc_prev = "bc1qprev000"
+    btc_cur = "bc1qcur000"
+    btc_bridge_tx = BtcTransaction(
+        tx_hash="c" * 64,
+        confirmed=True,
+        block_time=T0,
+        inputs=[BtcLeg(index=0, address=btc_prev, value_sat=50_000)],
+        outputs=[BtcLeg(index=0, address=btc_cur, value_sat=49_000)],
+        provenance=_prov("blockstream_esplora:address_txs"),
+    )
+    btc_bundle_prev = CaseBundle(
+        case_id="btc-prev",
+        chain=Chain.BITCOIN,
+        target_address=btc_prev,
+        transactions=[btc_bridge_tx],
+        coverage=Coverage(requested=25, returned=1, complete=True, oldest=T0, newest=T0, notes=[]),
+    )
+    btc_bundle_cur = CaseBundle(
+        case_id="btc-cur",
+        chain=Chain.BITCOIN,
+        target_address=btc_cur,
+        transactions=[],
+        coverage=Coverage(
+            requested=25, returned=0, complete=False, oldest=None, newest=None, notes=[]
+        ),
+    )
+    btc_bridge = collect_historical_bridge_txs(
+        btc_bundle_cur,
+        [btc_bundle_prev],
+        previous_addresses=[btc_prev],
+    )
+    assert len(btc_bridge) == 1
+    btc_details = build_node_details_map(
+        btc_bundle_cur,
+        [],
+        previous_addresses=[btc_prev],
+        bridge_transactions=btc_bridge,
+    )
+    btc_html = inject_graph_node_inspector(
+        "<html><body></body></html>",
+        btc_details,
+        chain=Chain.BITCOIN,
+        bridge_transactions=btc_bridge,
+    )
+    assert "bridge:btc:in:" in btc_html
+
+    # End-to-end UI flow displays bridge continuity info banner!
+    cfg = AppConfig(
+        data_sources=DataSourceConfig(),
+        llm=LLMConfig(provider="none"),
+        rules=RuleConfig(),
+        data_dir=tmp_path,
+    )
+    fake_st = _FakeStreamlit()
+    fake_st.session_state["nav_history"] = [res_a, res_b]
+    fake_st.session_state["nav_index"] = 1
+    fake_st.session_state["investigated_history"] = [TARGET_ETH]
+    fake_st.session_state["pipeline_result"] = res_b
+    monkeypatch.setattr(ui_app, "st", fake_st)
+    monkeypatch.setattr(ui_app, "load_base_config", lambda: cfg)
+    ui_app.main()
+    assert any("已自動從瀏覽歷程補齊" in msg for msg in fake_st.infos)

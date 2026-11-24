@@ -493,11 +493,77 @@ def _node_key(address: str) -> str:
     return address.lower() if address.startswith(("0x", "0X")) else address
 
 
+def _shorten_node_label(addr: str) -> str:
+    if len(addr) <= 16:
+        return addr
+    return f"{addr[:8]}...{addr[-6:]}"
+
+
+def collect_historical_bridge_txs(
+    bundle: CaseBundle,
+    prior_bundles: Sequence[CaseBundle],
+    *,
+    previous_addresses: Collection[str] = (),
+) -> list[EvmTransfer | BtcTransaction]:
+    """Collect verified transactions from prior session bundles linking previous targets to ``bundle``'s target.
+
+    When hopping from a normal wallet A into a high-frequency hub B whose newest 50 transactions no longer
+    reach back to the A <-> B transfer, this preserves visual continuity using A's already-verified bundle
+    without mutating B's ``CaseBundle``, rule findings, or risk score.
+    """
+    target_key = _node_key(bundle.target_address)
+    target_lower = bundle.target_address.lower()
+    allowed_prev_lower = {addr.strip().lower() for addr in previous_addresses if addr.strip()} - {
+        target_lower
+    }
+    if not allowed_prev_lower:
+        return []
+
+    seen_evm: set[tuple[str, int | None]] = set()
+    seen_btc: set[str] = set()
+    for tx in bundle.transactions:
+        if isinstance(tx, EvmTransfer):
+            seen_evm.add((tx.tx_hash.lower(), tx.log_index))
+        elif isinstance(tx, BtcTransaction):
+            seen_btc.add(tx.tx_hash.lower())
+
+    bridged: list[EvmTransfer | BtcTransaction] = []
+    for prior in prior_bundles:
+        if prior.chain != bundle.chain:
+            continue
+        prior_lower = prior.target_address.lower()
+        if prior_lower not in allowed_prev_lower or prior_lower == target_lower:
+            continue
+        prior_key = _node_key(prior.target_address)
+        for tx in prior.transactions:
+            if isinstance(tx, EvmTransfer):
+                dedup_key = (tx.tx_hash.lower(), tx.log_index)
+                if dedup_key in seen_evm:
+                    continue
+                endpoints = {tx.from_addr.lower(), (tx.to_addr or "").lower()}
+                if target_lower in endpoints and prior_lower in endpoints:
+                    seen_evm.add(dedup_key)
+                    bridged.append(tx)
+            elif isinstance(tx, BtcTransaction):
+                tx_key = tx.tx_hash.lower()
+                if tx_key in seen_btc:
+                    continue
+                leg_keys = {
+                    _node_key(leg.address)
+                    for leg in (*tx.inputs, *tx.outputs)
+                    if leg.address is not None
+                }
+                if target_key in leg_keys and prior_key in leg_keys:
+                    seen_btc.add(tx_key)
+                    bridged.append(tx)
+    return bridged
+
+
 def build_graph_legend_items(chain: Chain) -> tuple[tuple[str, str], ...]:
     """Return neutral color legend entries for the transaction graph."""
     items: list[tuple[str, str]] = [
         (COLOR_CURRENT_TARGET, "藍色：目前查詢地址"),
-        (COLOR_PREVIOUS_TARGET, "琥珀金：原先查詢地址（涉入疑似態樣時加紅框）"),
+        (COLOR_PREVIOUS_TARGET, "琥珀金：原先查詢地址／跨頁歷史關聯邊（涉入態樣加紅框）"),
         (COLOR_FLAGGED_NODE, "紅色：涉入疑似態樣之地址／交易邊"),
         (COLOR_COUNTERPARTY_NODE, "灰藍色：一般關聯地址／一般交易邊"),
     ]
@@ -514,6 +580,7 @@ def build_node_details_map(
     *,
     previous_addresses: Collection[str] = (),
     user_tags: Mapping[str, AddressTag] | None = None,
+    bridge_transactions: Sequence[EvmTransfer | BtcTransaction] = (),
 ) -> dict[str, NodeDetailView]:
     """Compute deterministic per-node detail summaries from ``bundle`` and ``findings``."""
     target_lower = bundle.target_address.lower()
@@ -581,95 +648,113 @@ def build_node_details_map(
 
     _get_addr(bundle.target_address)
 
-    for tx in bundle.transactions:
-        if isinstance(tx, EvmTransfer):
-            safe_symbol = _sanitize_symbol(tx.asset_symbol)
-            amt_disp = f"{_format_decimal_clean(tx.amount)} {safe_symbol}"
-            src_node = _get_addr(tx.from_addr)
-            dst_label = _node_key(tx.to_addr) if tx.to_addr is not None else "<contract-creation>"
-            dst_node = (
-                _get_addr(tx.to_addr)
-                if tx.to_addr is not None
-                else _get_special("<contract-creation>", "合約建立目標")
-            )
-            src_node.record(
-                tx_hash=tx.tx_hash,
-                block_time=tx.block_time,
-                direction="轉出",
-                counterparty=dst_label,
-                asset_label=safe_symbol,
-                amount=tx.amount,
-                amount_display=amt_disp,
-            )
-            dst_node.record(
-                tx_hash=tx.tx_hash,
-                block_time=tx.block_time,
-                direction="轉入",
-                counterparty=src_node.node_id,
-                asset_label=safe_symbol,
-                amount=tx.amount,
-                amount_display=amt_disp,
-            )
-        elif isinstance(tx, BtcTransaction):
-            hub_id = f"tx:{tx.tx_hash}"
-            hub_pats = tx_patterns.get(tx.tx_hash.lower(), ())
-            hub = _get_special(
-                hub_id,
-                "BTC 交易節點",
-                color="#ea580c" if hub_pats else COLOR_BTC_HUB_NODE,
-            )
-            for pat in hub_pats:
-                hub.add_pattern(pat)
-            for leg in tx.inputs:
-                node = (
-                    _get_addr(leg.address)
-                    if leg.address is not None
-                    else _get_special("<non-standard-script>", "非標準腳本")
+    def _ingest_tx_list(
+        tx_list: Sequence[EvmTransfer | BtcTransaction],
+        *,
+        is_bridge: bool,
+    ) -> None:
+        in_dir = "轉入"
+        out_dir = "轉出"
+        suffix = "（跨頁歷史）" if is_bridge else ""
+        for tx in tx_list:
+            if isinstance(tx, EvmTransfer):
+                safe_symbol = _sanitize_symbol(tx.asset_symbol)
+                amt_disp = f"{_format_decimal_clean(tx.amount)} {safe_symbol}{suffix}"
+                src_node = _get_addr(tx.from_addr)
+                dst_label = (
+                    _node_key(tx.to_addr) if tx.to_addr is not None else "<contract-creation>"
                 )
-                sat_dec = Decimal(leg.value_sat)
-                node.record(
+                dst_node = (
+                    _get_addr(tx.to_addr)
+                    if tx.to_addr is not None
+                    else _get_special("<contract-creation>", "合約建立目標")
+                )
+                src_node.record(
                     tx_hash=tx.tx_hash,
                     block_time=tx.block_time,
-                    direction="轉出",
-                    counterparty=hub_id,
-                    asset_label="sat",
-                    amount=sat_dec,
-                    amount_display=f"{leg.value_sat} sat",
+                    direction=out_dir,
+                    counterparty=dst_label,
+                    asset_label=safe_symbol,
+                    amount=tx.amount,
+                    amount_display=amt_disp,
                 )
-                hub.record(
+                dst_node.record(
                     tx_hash=tx.tx_hash,
                     block_time=tx.block_time,
-                    direction="轉入",
-                    counterparty=node.node_id,
-                    asset_label="sat",
-                    amount=sat_dec,
-                    amount_display=f"{leg.value_sat} sat",
+                    direction=in_dir,
+                    counterparty=src_node.node_id,
+                    asset_label=safe_symbol,
+                    amount=tx.amount,
+                    amount_display=amt_disp,
                 )
-            for leg in tx.outputs:
-                node = (
-                    _get_addr(leg.address)
-                    if leg.address is not None
-                    else _get_special("<non-standard-script>", "非標準腳本")
+            elif isinstance(tx, BtcTransaction):
+                hub_id = f"tx:{tx.tx_hash}"
+                hub_pats = tx_patterns.get(tx.tx_hash.lower(), ())
+                hub = _get_special(
+                    hub_id,
+                    "BTC 交易節點",
+                    color="#ea580c" if hub_pats else COLOR_BTC_HUB_NODE,
                 )
-                sat_dec = Decimal(leg.value_sat)
-                node.record(
-                    tx_hash=tx.tx_hash,
-                    block_time=tx.block_time,
-                    direction="轉入",
-                    counterparty=hub_id,
-                    asset_label="sat",
-                    amount=sat_dec,
-                    amount_display=f"{leg.value_sat} sat",
-                )
-                hub.record(
-                    tx_hash=tx.tx_hash,
-                    block_time=tx.block_time,
-                    direction="轉出",
-                    counterparty=node.node_id,
-                    asset_label="sat",
-                    amount=sat_dec,
-                    amount_display=f"{leg.value_sat} sat",
-                )
+                for pat in hub_pats:
+                    hub.add_pattern(pat)
+                for leg in tx.inputs:
+                    node = (
+                        _get_addr(leg.address)
+                        if leg.address is not None
+                        else _get_special("<non-standard-script>", "非標準腳本")
+                    )
+                    sat_dec = Decimal(leg.value_sat)
+                    node.record(
+                        tx_hash=tx.tx_hash,
+                        block_time=tx.block_time,
+                        direction=out_dir,
+                        counterparty=hub_id,
+                        asset_label="sat",
+                        amount=sat_dec,
+                        amount_display=f"{leg.value_sat} sat{suffix}",
+                    )
+                    hub.record(
+                        tx_hash=tx.tx_hash,
+                        block_time=tx.block_time,
+                        direction=in_dir,
+                        counterparty=node.node_id,
+                        asset_label="sat",
+                        amount=sat_dec,
+                        amount_display=f"{leg.value_sat} sat{suffix}",
+                    )
+                for leg in tx.outputs:
+                    node = (
+                        _get_addr(leg.address)
+                        if leg.address is not None
+                        else _get_special("<non-standard-script>", "非標準腳本")
+                    )
+                    sat_dec = Decimal(leg.value_sat)
+                    node.record(
+                        tx_hash=tx.tx_hash,
+                        block_time=tx.block_time,
+                        direction=in_dir,
+                        counterparty=hub_id,
+                        asset_label="sat",
+                        amount=sat_dec,
+                        amount_display=f"{leg.value_sat} sat{suffix}",
+                    )
+                    hub.record(
+                        tx_hash=tx.tx_hash,
+                        block_time=tx.block_time,
+                        direction=out_dir,
+                        counterparty=node.node_id,
+                        asset_label="sat",
+                        amount=sat_dec,
+                        amount_display=f"{leg.value_sat} sat{suffix}",
+                    )
+
+    _ingest_tx_list(bundle.transactions, is_bridge=False)
+    in_window_keys = set(acc.keys())
+    if bridge_transactions:
+        _ingest_tx_list(bridge_transactions, is_bridge=True)
+        for key, node_acc in acc.items():
+            if key not in in_window_keys and node_acc.is_previous_target:
+                node_acc.role = "原先查詢地址（跨頁歷史關聯）"
 
     return {k: v.freeze() for k, v in acc.items()}
 
@@ -682,6 +767,7 @@ def build_address_summary_rows(
         "目前查詢地址": 0,
         "原先查詢地址（涉入疑似態樣）": 1,
         "原先查詢地址": 2,
+        "原先查詢地址（跨頁歷史關聯）": 2,
         "涉入疑似態樣地址": 3,
         "關聯地址": 4,
     }
@@ -1016,18 +1102,22 @@ div.vis-tooltip {
 <div id="tc-node-inspector" role="dialog" aria-label="節點詳細資料"></div>
 <script id="tc-node-details-data" type="application/json">__NODE_DATA_JSON__</script>
 <script id="tc-graph-legend-data" type="application/json">__LEGEND_DATA_JSON__</script>
+<script id="tc-graph-bridge-data" type="application/json">__BRIDGE_DATA_JSON__</script>
 <script>
 (function () {
   var dataEl = document.getElementById("tc-node-details-data");
   var legendDataEl = document.getElementById("tc-graph-legend-data");
+  var bridgeDataEl = document.getElementById("tc-graph-bridge-data");
   var legendEl = document.getElementById("tc-graph-legend");
   var toolbarEl = document.getElementById("tc-graph-toolbar");
   var panel = document.getElementById("tc-node-inspector");
   if (!dataEl || !panel) { return; }
   var detailsMap = {};
   var legendItems = [];
+  var bridgeData = { nodes: [], edges: [] };
   try { detailsMap = JSON.parse(dataEl.textContent || "{}"); } catch (e) { return; }
   try { legendItems = JSON.parse((legendDataEl && legendDataEl.textContent) || "[]"); } catch (e) {}
+  try { bridgeData = JSON.parse((bridgeDataEl && bridgeDataEl.textContent) || '{"nodes":[],"edges":[]}'); } catch (e) {}
 
   var rawNodes = [];
   var rawEdges = [];
@@ -1501,6 +1591,22 @@ div.vis-tooltip {
 
   function normalizeRawSnapshots() {
     if (!window.nodes || !window.edges) { return; }
+    if (bridgeData && bridgeData.nodes && typeof window.nodes.add === "function") {
+      for (var bn = 0; bn < bridgeData.nodes.length; bn++) {
+        var bNode = bridgeData.nodes[bn];
+        if (!window.nodes.get(bNode.id)) {
+          window.nodes.add(cloneObj(bNode));
+        }
+      }
+    }
+    if (bridgeData && bridgeData.edges && typeof window.edges.add === "function") {
+      for (var be = 0; be < bridgeData.edges.length; be++) {
+        var bEdge = bridgeData.edges[be];
+        if (!window.edges.get(bEdge.id)) {
+          window.edges.add(cloneObj(bEdge));
+        }
+      }
+    }
     var nItems = window.nodes.get();
     var eItems = window.edges.get();
     rawNodes = [];
@@ -2031,11 +2137,126 @@ div.vis-tooltip {
 """
 
 
+def _build_bridge_graph_payload(
+    bridge_transactions: Sequence[EvmTransfer | BtcTransaction],
+    details_map: dict[str, NodeDetailView],
+) -> dict[str, list[dict[str, object]]]:
+    nodes_by_id: dict[str, dict[str, object]] = {}
+    edges_out: list[dict[str, object]] = []
+
+    def _ensure_node(node_id: str, *, shape: str = "dot") -> None:
+        if node_id in nodes_by_id:
+            return
+        detail = details_map.get(node_id)
+        role = detail.role if detail is not None else "關聯地址"
+        color = detail.color if detail is not None else COLOR_PREVIOUS_TARGET
+        label = (
+            f"TX {node_id[3:13]}..." if node_id.startswith("tx:") else _shorten_node_label(node_id)
+        )
+        nodes_by_id[node_id] = {
+            "id": node_id,
+            "label": label,
+            "color": color,
+            "shape": shape,
+            "size": 22 if (detail and detail.is_previous_target) else 18,
+            "role": role,
+            "title": f"{role}\n{node_id}",
+        }
+
+    for idx, tx in enumerate(bridge_transactions):
+        time_str = format_time_taipei(tx.block_time)
+        if isinstance(tx, EvmTransfer):
+            src_id = _node_key(tx.from_addr)
+            dst_id = _node_key(tx.to_addr) if tx.to_addr is not None else "<contract-creation>"
+            _ensure_node(src_id)
+            _ensure_node(dst_id)
+            safe_symbol = _sanitize_symbol(tx.asset_symbol)
+            amt_str = _format_decimal_clean(tx.amount)
+            edges_out.append(
+                {
+                    "id": f"bridge:evm:{tx.tx_hash}:{tx.log_index}:{idx}",
+                    "from": src_id,
+                    "to": dst_id,
+                    "arrows": "to",
+                    "color": COLOR_PREVIOUS_TARGET,
+                    "dashes": True,
+                    "flagged": False,
+                    "patterns": [],
+                    "tx_hash": tx.tx_hash,
+                    "asset_symbol": safe_symbol,
+                    "amount": amt_str,
+                    "width": 2,
+                    "title": (
+                        f"跨頁歷史關聯交易（早於本頁最近筆數時間窗）\n"
+                        f"TxHash: {tx.tx_hash}\n"
+                        f"資產：{safe_symbol} | 金額：{amt_str}\n"
+                        f"時間：{time_str}"
+                    ),
+                }
+            )
+        elif isinstance(tx, BtcTransaction):
+            hub_id = f"tx:{tx.tx_hash}"
+            _ensure_node(hub_id, shape="box")
+            for leg in tx.inputs:
+                src_id = _node_key(leg.address) if leg.address else "<non-standard-script>"
+                _ensure_node(src_id)
+                edges_out.append(
+                    {
+                        "id": f"bridge:btc:in:{tx.tx_hash}:{leg.index}:{idx}",
+                        "from": src_id,
+                        "to": hub_id,
+                        "arrows": "to",
+                        "color": COLOR_PREVIOUS_TARGET,
+                        "dashes": True,
+                        "flagged": False,
+                        "patterns": [],
+                        "tx_hash": tx.tx_hash,
+                        "asset_symbol": "SAT",
+                        "amount": str(leg.value_sat),
+                        "width": 2,
+                        "title": (
+                            f"跨頁歷史 UTXO 關聯邊（輸入 #{leg.index}）\n"
+                            f"TxHash: {tx.tx_hash}\n"
+                            f"金額：{leg.value_sat} sat\n"
+                            f"時間：{time_str}"
+                        ),
+                    }
+                )
+            for leg in tx.outputs:
+                dst_id = _node_key(leg.address) if leg.address else "<non-standard-script>"
+                _ensure_node(dst_id)
+                edges_out.append(
+                    {
+                        "id": f"bridge:btc:out:{tx.tx_hash}:{leg.index}:{idx}",
+                        "from": hub_id,
+                        "to": dst_id,
+                        "arrows": "to",
+                        "color": COLOR_PREVIOUS_TARGET,
+                        "dashes": True,
+                        "flagged": False,
+                        "patterns": [],
+                        "tx_hash": tx.tx_hash,
+                        "asset_symbol": "SAT",
+                        "amount": str(leg.value_sat),
+                        "width": 2,
+                        "title": (
+                            f"跨頁歷史 UTXO 關聯邊（輸出 #{leg.index}）\n"
+                            f"TxHash: {tx.tx_hash}\n"
+                            f"金額：{leg.value_sat} sat\n"
+                            f"時間：{time_str}"
+                        ),
+                    }
+                )
+
+    return {"nodes": list(nodes_by_id.values()), "edges": edges_out}
+
+
 def inject_graph_node_inspector(
     graph_html: str,
     details_map: dict[str, NodeDetailView],
     *,
     chain: Chain = Chain.ETHEREUM,
+    bridge_transactions: Sequence[EvmTransfer | BtcTransaction] = (),
 ) -> str:
     """Attach a DOM-textContent-only click inspector popup, color legend, and previous-target styling."""
     serialized_map = {
@@ -2080,8 +2301,16 @@ def inject_graph_node_inspector(
             .replace("&", "\\u0026")
         )
 
-    snippet = _INSPECTOR_TEMPLATE.replace("__NODE_DATA_JSON__", _safe_json(serialized_map)).replace(
-        "__LEGEND_DATA_JSON__", _safe_json(legend_payload)
+    bridge_payload = (
+        _build_bridge_graph_payload(bridge_transactions, details_map)
+        if bridge_transactions
+        else {"nodes": [], "edges": []}
+    )
+
+    snippet = (
+        _INSPECTOR_TEMPLATE.replace("__NODE_DATA_JSON__", _safe_json(serialized_map))
+        .replace("__LEGEND_DATA_JSON__", _safe_json(legend_payload))
+        .replace("__BRIDGE_DATA_JSON__", _safe_json(bridge_payload))
     )
     if "</body>" in graph_html:
         return graph_html.replace("</body>", snippet + "\n</body>", 1)

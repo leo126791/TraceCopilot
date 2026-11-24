@@ -42,6 +42,7 @@ from tracecopilot.ui.viewmodels import (
     build_tags_summary_rows,
     build_transactions_rows,
     build_ui_env,
+    collect_historical_bridge_txs,
     format_coverage_summary,
     format_nav_breadcrumb,
     inject_graph_node_inspector,
@@ -541,6 +542,21 @@ def _render_result(
         ]
         if history_addrs:
             st.caption(f"原先查詢地址（琥珀金標示）：{' → '.join(history_addrs)}")
+        prior_bundles = [
+            r.bundle
+            for r in st.session_state.get("nav_history", [])
+            if isinstance(r, PipelineResult) and r.bundle is not None
+        ]
+        bridge_txs = collect_historical_bridge_txs(
+            bundle,
+            prior_bundles,
+            previous_addresses=history_addrs,
+        )
+        if bridge_txs:
+            st.info(
+                f"提示：目前查詢地址交易較頻繁，與原先查詢地址之 {len(bridge_txs)} 筆互動早於本頁最近擷取時間窗；"
+                "已自動從瀏覽歷程補齊該真實鏈上關聯交易（以琥珀金節點與虛線標示，不影響本頁獨立規則分數）。"
+            )
         st.caption(
             "預設採「放射狀展開＋合併同向重複邊」避免節點與箭頭重疊；可透過圖譜下方工具列切換排版、展開逐筆邊、篩選疑似重點或點擊「拉開間距 +」。"
             "點擊任一節點或下方「關聯地址清單」任一列，即可開啟詳細資料並選擇「調查此地址」。"
@@ -555,6 +571,7 @@ def _render_result(
             result.findings,
             previous_addresses=history_addrs,
             user_tags=user_tags,
+            bridge_transactions=bridge_txs,
         )
         if result.graph_html_path and Path(result.graph_html_path).is_file():
             raw_graph_html = Path(result.graph_html_path).read_text(encoding="utf-8")
@@ -562,6 +579,7 @@ def _render_result(
                 raw_graph_html,
                 node_details,
                 chain=bundle.chain,
+                bridge_transactions=bridge_txs,
             )
             components.html(interactive_html, height=740, scrolling=False)
         else:
