@@ -630,11 +630,12 @@ html, body {
   border: none !important;
 }
 div.vis-tooltip {
-  max-width: 380px !important;
+  max-width: 340px !important;
   white-space: pre-wrap !important;
   word-break: break-all !important;
   font-size: 12px !important;
   line-height: 1.45 !important;
+  pointer-events: none !important;
 }
 #tc-graph-legend {
   position: fixed;
@@ -791,6 +792,7 @@ div.vis-tooltip {
 }
 #tc-node-inspector .tc-row {
   margin-bottom: 6px;
+  word-break: break-all;
 }
 #tc-node-inspector .tc-label {
   color: #94a3b8;
@@ -832,6 +834,49 @@ div.vis-tooltip {
   font-size: 11.5px;
   color: #fbbf24;
 }
+#tc-node-inspector .tc-edge-tx-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 300px;
+  overflow-y: auto;
+  margin-top: 6px;
+  padding-right: 2px;
+}
+#tc-node-inspector .tc-edge-tx-card {
+  background: #1e293b;
+  border: 1px solid #334155;
+  border-radius: 6px;
+  padding: 6px 8px;
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+#tc-node-inspector .tc-edge-tx-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 3px;
+  font-weight: 600;
+  color: #f8fafc;
+}
+#tc-node-inspector .tc-edge-tx-hash {
+  font-family: Consolas, monospace;
+  font-size: 10.5px;
+  color: #94a3b8;
+  word-break: break-all;
+}
+#tc-node-inspector .tc-mini-btn {
+  background: #334155;
+  color: #f8fafc;
+  border: 1px solid #475569;
+  border-radius: 4px;
+  padding: 2px 6px;
+  font-size: 11px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+#tc-node-inspector .tc-mini-btn:hover { background: #475569; }
 </style>
 <div id="tc-graph-legend" aria-label="圖譜顏色涵義"></div>
 <div id="tc-graph-toolbar" aria-label="圖譜排版與篩選控制"></div>
@@ -1055,6 +1100,143 @@ div.vis-tooltip {
     panel.style.display = "block";
   }
 
+  function shortId(val) {
+    var s = String(val || "");
+    if (s.length <= 18) { return s; }
+    return s.slice(0, 8) + "..." + s.slice(-6);
+  }
+
+  function showEdge(edgeId) {
+    if (!window.edges || typeof window.edges.get !== "function") { return; }
+    var edge = window.edges.get(edgeId);
+    if (!edge) { panel.style.display = "none"; return; }
+    var items = (edge.raw_items && edge.raw_items.length) ? edge.raw_items : [edge];
+    clearEl(panel);
+
+    var anyFlagged = Boolean(edge.flagged);
+    var patSet = {};
+    var patList = [];
+    for (var p = 0; p < items.length; p++) {
+      if (items[p].flagged) { anyFlagged = true; }
+      var pats = items[p].patterns || [];
+      for (var q = 0; q < pats.length; q++) {
+        if (!patSet[pats[q]]) {
+          patSet[pats[q]] = true;
+          patList.push(pats[q]);
+        }
+      }
+    }
+
+    var header = document.createElement("div");
+    header.className = "tc-header";
+    var badge = document.createElement("span");
+    badge.className = "tc-badge";
+    badge.textContent = items.length > 1
+      ? ("同向交易邊（共 " + items.length + " 筆）")
+      : "單筆交易邊";
+    badge.style.backgroundColor = anyFlagged ? "#dc2626" : (edge.dashes ? "#0f766e" : "#475569");
+    var closeBtn = document.createElement("button");
+    closeBtn.className = "tc-close";
+    closeBtn.type = "button";
+    closeBtn.textContent = "✕";
+    closeBtn.onclick = function () { panel.style.display = "none"; };
+    header.appendChild(badge);
+    header.appendChild(closeBtn);
+    panel.appendChild(header);
+
+    var hint = document.createElement("div");
+    hint.className = "tc-hint";
+
+    var fromId = String(edge.from || "");
+    var toId = String(edge.to || "");
+    addRow(panel, "來源地址（From）", fromId);
+    addRow(panel, "去向地址（To）", toId);
+    addRow(panel, "涉入疑似態樣", patList.length ? patList.join("、") : "無");
+
+    var navActions = document.createElement("div");
+    navActions.className = "tc-actions";
+    var fromInfo = detailsMap[fromId];
+    var toInfo = detailsMap[toId];
+    if (fromInfo && fromInfo.investigable) {
+      var fromBtn = document.createElement("button");
+      fromBtn.className = "tc-btn-primary";
+      fromBtn.type = "button";
+      fromBtn.textContent = "調查來源";
+      fromBtn.onclick = function () { triggerParentInvestigate(fromId, hint); };
+      navActions.appendChild(fromBtn);
+    }
+    if (toInfo && toInfo.investigable && toId !== fromId) {
+      var toBtn = document.createElement("button");
+      toBtn.className = "tc-btn-secondary";
+      toBtn.type = "button";
+      toBtn.textContent = "調查去向";
+      toBtn.onclick = function () { triggerParentInvestigate(toId, hint); };
+      navActions.appendChild(toBtn);
+    }
+    if (navActions.childNodes.length) {
+      panel.appendChild(navActions);
+    }
+    panel.appendChild(hint);
+
+    var listLbl = document.createElement("div");
+    listLbl.className = "tc-label";
+    listLbl.style.marginTop = "10px";
+    listLbl.textContent = "完整交易明細（共 " + items.length + " 筆，可上下捲動）";
+    panel.appendChild(listLbl);
+
+    var listBox = document.createElement("div");
+    listBox.className = "tc-edge-tx-list";
+    for (var i = 0; i < items.length; i++) {
+      (function (txItem, idx) {
+        var card = document.createElement("div");
+        card.className = "tc-edge-tx-card";
+        var head = document.createElement("div");
+        head.className = "tc-edge-tx-head";
+        var amtSpan = document.createElement("span");
+        var amtTxt = (txItem.amount !== undefined ? String(txItem.amount) : "")
+          + (txItem.asset_symbol ? (" " + String(txItem.asset_symbol)) : "");
+        amtSpan.textContent = "#" + (idx + 1) + "  " + (amtTxt.trim() || "交易");
+        head.appendChild(amtSpan);
+
+        var txHash = String(txItem.tx_hash || "");
+        if (txHash) {
+          var cpBtn = document.createElement("button");
+          cpBtn.className = "tc-mini-btn";
+          cpBtn.type = "button";
+          cpBtn.textContent = "複製 TxHash";
+          cpBtn.onclick = function () {
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+              navigator.clipboard.writeText(txHash).catch(function () {});
+            }
+            hint.textContent = "已複製 #" + (idx + 1) + " TxHash。";
+          };
+          head.appendChild(cpBtn);
+        }
+        card.appendChild(head);
+
+        if (txHash) {
+          var hDiv = document.createElement("div");
+          hDiv.className = "tc-edge-tx-hash";
+          hDiv.textContent = txHash;
+          card.appendChild(hDiv);
+        }
+        var titleLines = String(txItem.title || "").split("\n");
+        for (var l = 0; l < titleLines.length; l++) {
+          var line = titleLines[l].trim();
+          if (line && line.indexOf("TxHash:") !== 0 && line.indexOf("資產：") !== 0) {
+            var metaDiv = document.createElement("div");
+            metaDiv.className = "tc-label";
+            metaDiv.textContent = line;
+            card.appendChild(metaDiv);
+          }
+        }
+        listBox.appendChild(card);
+      })(items[i], i);
+    }
+    panel.appendChild(listBox);
+    panel.style.display = "block";
+  }
+
   function cleanTitleText(raw) {
     if (typeof raw !== "string") { return raw; }
     return raw
@@ -1127,22 +1309,16 @@ div.vis-tooltip {
         single.width = Math.min(4, Math.max(1, Number(single.width) || 1));
         single.smooth = smoothCfg;
         single.label = "";
+        single.raw_items = [first];
         result.push(single);
       } else {
         var anyFlagged = false;
         var anyDashed = false;
-        var previewLines = [];
         for (var m = 0; m < list.length; m++) {
           if (list[m].flagged) { anyFlagged = true; }
           if (list[m].dashes) { anyDashed = true; }
-          if (m < 5 && list[m].title) {
-            previewLines.push(list[m].title);
-          }
         }
         var header = "同向交易合計：" + list.length + " 筆" + (anyFlagged ? "（含疑似態樣）" : "");
-        if (list.length > 5) {
-          previewLines.push("...其餘 " + (list.length - 5) + " 筆（可點擊「展開逐筆邊」檢視）");
-        }
         result.push({
           id: "agg:" + gKey,
           from: first.from,
@@ -1153,8 +1329,9 @@ div.vis-tooltip {
           flagged: anyFlagged,
           width: Math.min(5, 1 + Math.ceil(Math.log(list.length + 1) / Math.LN2)),
           label: "×" + list.length,
-          title: header + "\n---\n" + previewLines.join("\n---\n"),
+          title: header + "\n" + shortId(first.from) + " → " + shortId(first.to) + "\n點擊此邊檢視完整明細與複製 TxHash",
           smooth: smoothCfg,
+          raw_items: list,
         });
       }
     }
@@ -1582,6 +1759,8 @@ div.vis-tooltip {
     window.network.on("click", function (params) {
       if (params && params.nodes && params.nodes.length > 0) {
         showNode(String(params.nodes[0]));
+      } else if (params && params.edges && params.edges.length > 0) {
+        showEdge(String(params.edges[0]));
       } else {
         panel.style.display = "none";
       }

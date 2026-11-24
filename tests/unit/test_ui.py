@@ -655,6 +655,9 @@ def test_node_details_map_and_graph_inspector_injection() -> None:
     assert "拉開間距 +" in enhanced
     assert "avoidOverlap: 1.0" in enhanced
     assert "scaleFactor: 0.52" in enhanced
+    assert "pointer-events: none !important" in enhanced
+    assert "showEdge" in enhanced
+    assert "複製 TxHash" in enhanced
     assert "原先查詢地址" in enhanced
     assert COLOR_PREVIOUS_TARGET in enhanced
     assert "innerHTML" not in enhanced
