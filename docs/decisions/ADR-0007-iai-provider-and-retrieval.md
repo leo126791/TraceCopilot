@@ -22,7 +22,7 @@
    - 不改動 `domain/` 既有跨模組契約（`contracts/VERSION` 維持不變），檢索功能以獨立唯讀結果模型由 `pipeline/retrieval.py` 提供給 `ui/` 隨需觸發。
 
 3. **金鑰與範圍紀律**
-   - Streamlit 網頁介面維持純 BYOK 工作階段輸入（不自動讀取 `.env`）；本機 `.env` 僅供人類手動執行 `make live-smoke`，絕不入版控或印出。
+   - 本機金鑰僅存放於受 `.gitignore` 保護之 `.env`（絕不寫入受版控之 `config/*.toml`）；Streamlit 啟動時可自動從本機 `.env` 預帶預設金鑰與提供者（以密碼遮罩顯示，使用者亦可於工作階段手動修改覆寫），且絕不將金鑰印出或寫入案件 JSON。
    - 語音（`Asr`、`Speaker`）與生圖（`Pic-*`）超出鏈上金流鑑識專案範圍，不予接入。
 
 ## 被放棄的選項

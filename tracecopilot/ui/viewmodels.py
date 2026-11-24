@@ -362,7 +362,7 @@ def build_ui_env(
     llm_api_key: str,
     llm_model: str = "",
 ) -> dict[str, str]:
-    """Build an explicit env mapping using ONLY user-entered UI keys (no ``.env`` fallback)."""
+    """Build an explicit runtime env mapping from active UI session settings."""
     env_map = {
         "ETHERSCAN_API_KEY": etherscan_api_key.strip(),
         "ETHERSCAN_BASE_URL": base_cfg.data_sources.etherscan_base_url,

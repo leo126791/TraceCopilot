@@ -8,7 +8,6 @@ Presentation-only entrypoint (``make run``):
 
 from __future__ import annotations
 
-import os
 import time
 from pathlib import Path
 
@@ -54,26 +53,11 @@ _CHAIN_OPTIONS: dict[str, Chain] = {
 }
 _CHAIN_LABELS: dict[Chain, str] = {v: k for k, v in _CHAIN_OPTIONS.items()}
 _LLM_PROVIDER_OPTIONS: tuple[str, ...] = ("none", "iai", "gemini", "openai")
-_NON_SECRET_ENV_KEYS: tuple[str, ...] = (
-    "ETHERSCAN_BASE_URL",
-    "ETHERSCAN_RPS",
-    "BLOCKSTREAM_BASE_URL",
-    "BLOCKSTREAM_RPS",
-    "HTTP_TIMEOUT_S",
-    "HTTP_MAX_RETRIES",
-    "LOG_LEVEL",
-    "LLM_DEBUG_DUMP",
-    "TRACECOPILOT_DATA_DIR",
-)
 
 
-def load_base_config() -> AppConfig:
-    """Load non-secret base settings only; API keys must be entered by the user in the UI."""
-    non_secret_env = {k: os.environ[k] for k in _NON_SECRET_ENV_KEYS if k in os.environ}
-    non_secret_env["ETHERSCAN_API_KEY"] = ""
-    non_secret_env["LLM_PROVIDER"] = "none"
-    non_secret_env["LLM_API_KEY"] = ""
-    return load_config(env=non_secret_env)
+def load_base_config(env_file: Path | None = Path(".env")) -> AppConfig:
+    """Load local configuration, including gitignored ``.env`` defaults when present."""
+    return load_config(env_file=env_file)
 
 
 def _list_verified_models(provider: str) -> list[str]:
@@ -656,11 +640,41 @@ def _render_sidebar(base_cfg: AppConfig) -> tuple[str, str, dict[str, AddressTag
     if isinstance(pending_chain, Chain):
         st.session_state["selected_chain_label"] = _CHAIN_LABELS[pending_chain]
 
+    default_eth_key = (
+        base_cfg.data_sources.etherscan_api_key.get_secret_value()
+        if base_cfg.data_sources.etherscan_api_key is not None
+        else ""
+    )
+    default_llm_provider = (
+        base_cfg.llm.provider if base_cfg.llm.provider in _LLM_PROVIDER_OPTIONS else "none"
+    )
+    default_llm_key = (
+        base_cfg.llm.api_key.get_secret_value() if base_cfg.llm.api_key is not None else ""
+    )
+    default_llm_model = base_cfg.llm.model or ""
+
+    if not st.session_state.get("_local_env_initialized"):
+        if default_eth_key and not st.session_state.get("etherscan_api_key_input"):
+            st.session_state["etherscan_api_key_input"] = default_eth_key
+        if (
+            default_llm_provider != "none"
+            and st.session_state.get("llm_provider_select", "none") == "none"
+        ):
+            st.session_state["llm_provider_select"] = default_llm_provider
+        if default_llm_key and not st.session_state.get("llm_api_key_input"):
+            st.session_state["llm_api_key_input"] = default_llm_key
+        st.session_state["_local_env_initialized"] = True
+
     with st.sidebar:
-        st.header("API 金鑰設定（僅限本次工作階段）")
-        st.caption(
-            "金鑰須由您自行輸入，僅保存於本次瀏覽器工作階段記憶體中，不寫入硬碟或案件 JSON。"
-        )
+        st.header("API 金鑰設定")
+        if default_eth_key or default_llm_key:
+            st.caption(
+                "已自動套用本機 .env 設定（金鑰以密碼遮罩顯示，僅存於本機不入版控；亦可於下方直接修改覆寫）。"
+            )
+        else:
+            st.caption(
+                "金鑰可設於本機 .env 開啟自動套用，或於下方手動輸入（僅保存於本次工作階段，不寫入案件 JSON）。"
+            )
         etherscan_api_key = st.text_input(
             "Etherscan API Key（查詢 Ethereum 必填）",
             type="password",
@@ -675,6 +689,12 @@ def _render_sidebar(base_cfg: AppConfig) -> tuple[str, str, dict[str, AddressTag
         llm_api_key = ""
         llm_model = ""
         if llm_provider != "none":
+            if (
+                "llm_api_key_input" not in st.session_state
+                and llm_provider == default_llm_provider
+                and default_llm_key
+            ):
+                st.session_state["llm_api_key_input"] = default_llm_key
             llm_api_key = st.text_input(
                 "LLM API Key（啟用 LLM 必填）",
                 type="password",
@@ -683,10 +703,16 @@ def _render_sidebar(base_cfg: AppConfig) -> tuple[str, str, dict[str, AddressTag
             )
             verified_models = _list_verified_models(llm_provider)
             if len(verified_models) > 1:
+                model_widget_key = f"verified_model_select_{llm_provider}"
+                if (
+                    model_widget_key not in st.session_state
+                    and default_llm_model in verified_models
+                ):
+                    st.session_state[model_widget_key] = default_llm_model
                 llm_model = st.selectbox(
                     "已查證模型（來自 config/models.toml）",
                     verified_models,
-                    key=f"verified_model_select_{llm_provider}",
+                    key=model_widget_key,
                 )
             if llm_provider == "iai":
                 st.caption(

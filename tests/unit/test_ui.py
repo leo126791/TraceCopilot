@@ -293,23 +293,38 @@ class _FakeStreamlit:
     def tabs(self, labels: list[str]) -> list[_DummyContext]:
         return [_DummyContext() for _ in labels]
 
-    def selectbox(self, label: str, options: list[str], **_kwargs: Any) -> str:
+    def selectbox(self, label: str, options: list[str], **kwargs: Any) -> str:
         self.selectboxes.append((label, list(options)))
+        key = kwargs.get("key")
         if "區塊鏈" in label:
             return self._chain_choice
         if "LLM" in label:
+            if self._llm_provider_choice != "none":
+                return self._llm_provider_choice
+            if isinstance(key, str) and key in self.session_state:
+                return str(self.session_state[key])
             return self._llm_provider_choice
+        if isinstance(key, str) and key in self.session_state:
+            return str(self.session_state[key])
         if self._selected_saved and self._selected_saved in options:
             return self._selected_saved
         return options[0]
 
     def text_input(self, label: str, **kwargs: Any) -> str:
         self.text_inputs.append((label, dict(kwargs)))
-        if "Etherscan" in label:
-            return self._etherscan_key_input
-        if "LLM" in label:
-            return self._llm_key_input
         key = kwargs.get("key")
+        if "Etherscan" in label:
+            if self._etherscan_key_input:
+                return self._etherscan_key_input
+            if isinstance(key, str) and key in self.session_state:
+                return str(self.session_state[key])
+            return ""
+        if "LLM" in label:
+            if self._llm_key_input:
+                return self._llm_key_input
+            if isinstance(key, str) and key in self.session_state:
+                return str(self.session_state[key])
+            return ""
         if isinstance(key, str) and key in self.session_state:
             return str(self.session_state[key])
         return self._address_input
@@ -1166,3 +1181,67 @@ def test_historical_bridge_txs_preserved_across_high_volume_hop(
     monkeypatch.setattr(ui_app, "load_base_config", lambda: cfg)
     ui_app.main()
     assert any("已自動從瀏覽歷程補齊" in msg for msg in fake_st.infos)
+
+
+def test_local_env_defaults_auto_populate_sidebar_without_leaking_secrets(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dummy_eth_val = "local-dotenv-eth-placeholder-val"
+    dummy_iai_val = "local-dotenv-iai-placeholder-val"
+    tmp_env = tmp_path / ".env"
+    tmp_env.write_text(
+        "\n".join(
+            [
+                f"ETHERSCAN_API_KEY={dummy_eth_val}",
+                "LLM_PROVIDER=iai",
+                "LLM_MODEL=Furen-std",
+                f"LLM_API_KEY={dummy_iai_val}",
+                f"TRACECOPILOT_DATA_DIR={tmp_path.as_posix()}",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    for var in ("ETHERSCAN_API_KEY", "LLM_PROVIDER", "LLM_MODEL", "LLM_API_KEY", "IAI_API_KEY"):
+        monkeypatch.delenv(var, raising=False)
+
+    loaded_cfg = ui_app.load_base_config(env_file=tmp_env)
+    assert loaded_cfg.data_sources.require_etherscan_api_key() == dummy_eth_val
+    assert loaded_cfg.llm.provider == "iai"
+    assert loaded_cfg.llm.model == "Furen-std"
+    assert loaded_cfg.llm.require_api_key() == dummy_iai_val
+
+    executed_cfgs: list[AppConfig] = []
+
+    def _fake_run(
+        chain: Chain,
+        address: str,
+        run_cfg: AppConfig,
+        *,
+        limit: int = 50,
+    ) -> PipelineResult:
+        executed_cfgs.append(run_cfg)
+        return _sample_evm_result()
+
+    fake_st = _FakeStreamlit(
+        chain_choice="Ethereum",
+        address_input=TARGET_ETH,
+        clicked_buttons={"執行鏈上金流分析"},
+    )
+    monkeypatch.setattr(ui_app, "st", fake_st)
+    monkeypatch.setattr(ui_app, "load_base_config", lambda: loaded_cfg)
+    monkeypatch.setattr(ui_app, "run_investigation", _fake_run)
+
+    ui_app.main()
+
+    assert len(executed_cfgs) == 1
+    assert executed_cfgs[0].data_sources.require_etherscan_api_key() == dummy_eth_val
+    assert executed_cfgs[0].llm.provider == "iai"
+    assert executed_cfgs[0].llm.model == "Furen-std"
+    assert executed_cfgs[0].llm.require_api_key() == dummy_iai_val
+    assert any("已自動套用本機 .env 設定" in c for c in fake_st.captions)
+
+    rendered_text = "\n".join(fake_st.texts)
+    assert dummy_eth_val not in rendered_text
+    assert dummy_iai_val not in rendered_text
