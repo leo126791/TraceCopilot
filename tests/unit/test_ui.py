@@ -932,3 +932,103 @@ def test_navigation_history_back_forward_and_breadcrumb(
     assert len(fake_st.session_state["nav_history"]) == 3
     assert fake_st.session_state["nav_history"][-1] == res_d
     assert fake_st.session_state["nav_index"] == 2
+
+
+def test_local_address_tag_storage_and_ui_integration(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tracecopilot.pipeline import (
+        delete_address_tag,
+        load_address_tags,
+        normalize_tag_key,
+        upsert_address_tag,
+    )
+    from tracecopilot.ui import (
+        build_tags_summary_rows,
+        format_nav_breadcrumb,
+    )
+
+    # 1. Storage starts strictly empty (zero pre-loaded identity labels).
+    assert load_address_tags(tmp_path) == {}
+    assert normalize_tag_key("0xAbCd") == "0xabcd"
+    assert normalize_tag_key("1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa") == (
+        "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa"
+    )
+
+    # Validation rejects empty address or empty label.
+    with pytest.raises(ValueError, match="地址"):
+        upsert_address_tag(tmp_path, address="   ", label="A")
+    with pytest.raises(ValueError, match="標籤名稱"):
+        upsert_address_tag(tmp_path, address=TARGET_ETH, label=" \n\t ")
+
+    # Upsert persists to address_tags.json and reloads cleanly (with control-char cleanup).
+    saved = upsert_address_tag(
+        tmp_path,
+        address=TARGET_ETH.upper(),
+        label="待查中繼\n錢包A",
+        category="待深入查核",
+        note="人工複核備註",
+    )
+    assert saved.address == TARGET_ETH
+    assert saved.label == "待查中繼 錢包A"
+    reloaded = load_address_tags(tmp_path)
+    assert TARGET_ETH in reloaded
+    assert reloaded[TARGET_ETH].category == "待深入查核"
+    tag_rows = build_tags_summary_rows(reloaded)
+    assert len(tag_rows) == 1
+    assert tag_rows[0]["標籤名稱"] == "待查中繼 錢包A"
+
+    # View-models reflect custom tags across node details, summary rows, tx rows, breadcrumb & inspector.
+    res = _sample_evm_result()
+    assert res.bundle is not None
+    details = build_node_details_map(res.bundle, res.findings, user_tags=reloaded)
+    assert details[TARGET_ETH].user_tag == "待查中繼 錢包A"
+    assert details[TARGET_ETH].user_tag_category == "待深入查核"
+    addr_rows = build_address_summary_rows(details)
+    assert addr_rows[0]["人工自訂標籤"] == "[待深入查核] 待查中繼 錢包A"
+    tx_rows = build_transactions_rows(res.bundle, user_tags=reloaded)
+    assert "[待查中繼 錢包A]" in tx_rows[0]["來源（From / Inputs）"]
+    crumb = format_nav_breadcrumb([res], 0, user_tags=reloaded)
+    assert "待查中繼 錢包A" in crumb
+
+    enhanced = inject_graph_node_inspector("<html><body></body></html>", details)
+    assert "triggerParentTagAction" in enhanced
+    assert "儲存標籤" in enhanced
+    assert "待查中繼 錢包A" in enhanced
+    assert "innerHTML" not in enhanced
+
+    # Corrupt address_tags.json falls back cleanly to empty map.
+    bad_dir = tmp_path / "corrupt"
+    bad_dir.mkdir()
+    (bad_dir / "address_tags.json").write_text("{broken json", encoding="utf-8")
+    assert load_address_tags(bad_dir) == {}
+
+    # Delete removes persisted tag and returns False on missing tag.
+    assert delete_address_tag(tmp_path, TARGET_ETH) is True
+    assert delete_address_tag(tmp_path, TARGET_ETH) is False
+    assert load_address_tags(tmp_path) == {}
+
+    # 2. End-to-end UI flow: sidebar Save Tag -> renders in UI -> dialog Save Tag -> sidebar Delete Tag.
+    cfg = AppConfig(
+        data_sources=DataSourceConfig(),
+        llm=LLMConfig(provider="none"),
+        rules=RuleConfig(),
+        data_dir=tmp_path,
+    )
+    fake_st = _FakeStreamlit(clicked_buttons={"儲存標籤"})
+    fake_st.session_state["pipeline_result"] = res
+    fake_st.session_state["sidebar_tag_addr_input"] = PEER_ETH
+    fake_st.session_state["sidebar_tag_label_input"] = "對手錢包B"
+    fake_st.session_state["sidebar_tag_note_input"] = "人工核實"
+    monkeypatch.setattr(ui_app, "st", fake_st)
+    monkeypatch.setattr(ui_app, "load_base_config", lambda: cfg)
+    ui_app.main()
+    assert PEER_ETH in load_address_tags(tmp_path)
+    assert any("已儲存標籤：對手錢包B" in s for s in fake_st.successes)
+
+    # Sidebar Delete Tag removes PEER_ETH cleanly.
+    fake_st._clicked = {"刪除標籤"}
+    ui_app.main()
+    assert PEER_ETH not in load_address_tags(tmp_path)
+    assert any("已移除該地址之本機標籤" in s for s in fake_st.successes)

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 import unicodedata
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
@@ -20,7 +20,7 @@ from tracecopilot.domain import (
     Finding,
     PipelineResult,
 )
-from tracecopilot.pipeline import RetrievedMatch
+from tracecopilot.pipeline import AddressTag, RetrievedMatch, normalize_tag_key
 
 _TAIPEI_TZ = ZoneInfo("Asia/Taipei")
 _SAFE_SYMBOL_RE = re.compile(r"[A-Za-z0-9 ._\-]{1,32}")
@@ -56,6 +56,9 @@ class NodeDetailView:
     first_seen_taipei: str
     last_seen_taipei: str
     related_txs: tuple[dict[str, str], ...]
+    user_tag: str = ""
+    user_tag_category: str = ""
+    user_tag_note: str = ""
 
 
 @dataclass(frozen=True)
@@ -130,7 +133,34 @@ def build_findings_rows(findings: list[Finding]) -> list[dict[str, str | int]]:
     return rows
 
 
-def build_transactions_rows(bundle: CaseBundle) -> list[dict[str, str]]:
+def _lookup_tag(
+    address: str | None,
+    user_tags: Mapping[str, AddressTag] | None,
+) -> AddressTag | None:
+    if not address or not user_tags:
+        return None
+    key = normalize_tag_key(address)
+    return user_tags.get(key)
+
+
+def _format_addr_with_tag(
+    address: str | None,
+    fallback: str,
+    user_tags: Mapping[str, AddressTag] | None,
+) -> str:
+    if not address:
+        return fallback
+    tag = _lookup_tag(address, user_tags)
+    if tag is None:
+        return address
+    return f"[{tag.label}] {address}"
+
+
+def build_transactions_rows(
+    bundle: CaseBundle,
+    *,
+    user_tags: Mapping[str, AddressTag] | None = None,
+) -> list[dict[str, str]]:
     """Convert normalized EVM or BTC transactions into flat UTC+8 display rows."""
     rows: list[dict[str, str]] = []
     for tx in bundle.transactions:
@@ -141,19 +171,21 @@ def build_transactions_rows(bundle: CaseBundle) -> list[dict[str, str]]:
                     "TxHash": tx.tx_hash,
                     "Log": str(tx.log_index) if tx.log_index is not None else "-",
                     "時間（UTC+8）": format_time_taipei(tx.block_time),
-                    "來源（From / Inputs）": tx.from_addr,
-                    "去向（To / Outputs）": tx.to_addr or "<contract-creation>",
+                    "來源（From / Inputs）": _format_addr_with_tag(tx.from_addr, "-", user_tags),
+                    "去向（To / Outputs）": _format_addr_with_tag(
+                        tx.to_addr, "<contract-creation>", user_tags
+                    ),
                     "金額": f"{tx.amount} {safe_symbol}",
                     "資料來源": tx.provenance.source_api,
                 }
             )
         elif isinstance(tx, BtcTransaction):
             in_str = "; ".join(
-                f"{leg.address or '<non-standard-script>'} ({leg.value_sat} sat)"
+                f"{_format_addr_with_tag(leg.address, '<non-standard-script>', user_tags)} ({leg.value_sat} sat)"
                 for leg in tx.inputs
             )
             out_str = "; ".join(
-                f"{leg.address or '<non-standard-script>'} ({leg.value_sat} sat)"
+                f"{_format_addr_with_tag(leg.address, '<non-standard-script>', user_tags)} ({leg.value_sat} sat)"
                 for leg in tx.outputs
             )
             total_out = sum(leg.value_sat for leg in tx.outputs)
@@ -272,7 +304,12 @@ def build_retrieval_rows(matches: Sequence[RetrievedMatch]) -> list[dict[str, st
     return rows
 
 
-def format_nav_breadcrumb(results: Sequence[PipelineResult], current_index: int) -> str:
+def format_nav_breadcrumb(
+    results: Sequence[PipelineResult],
+    current_index: int,
+    *,
+    user_tags: Mapping[str, AddressTag] | None = None,
+) -> str:
     """Format a compact navigation breadcrumb trail for Back/Forward history."""
     total = len(results)
     if total == 0:
@@ -283,9 +320,11 @@ def format_nav_breadcrumb(results: Sequence[PipelineResult], current_index: int)
         if res.bundle is not None:
             addr = res.bundle.target_address
             short = f"{addr[:8]}...{addr[-6:]}" if len(addr) > 16 else addr
+            tag = _lookup_tag(addr, user_tags)
+            display = f"{tag.label} ({short})" if tag is not None else short
         else:
-            short = "查詢失敗"
-        labels.append(f"【{short}】" if idx == clamped else short)
+            display = "查詢失敗"
+        labels.append(f"【{display}】" if idx == clamped else display)
     # Keep recent window around current_index if history grows very long
     if len(labels) > 6:
         start = max(0, min(clamped - 2, len(labels) - 6))
@@ -296,6 +335,23 @@ def format_nav_breadcrumb(results: Sequence[PipelineResult], current_index: int)
     else:
         trail = " → ".join(labels)
     return f"瀏覽歷程（第 {clamped + 1} / {total} 頁）：{trail}"
+
+
+def build_tags_summary_rows(user_tags: Mapping[str, AddressTag]) -> list[dict[str, str]]:
+    """Format local analyst-authored address tags into flat display rows."""
+    rows: list[dict[str, str]] = []
+    for key in sorted(user_tags.keys()):
+        tag = user_tags[key]
+        rows.append(
+            {
+                "標籤名稱": tag.label,
+                "分類": tag.category,
+                "地址": tag.address,
+                "備註": tag.note or "-",
+                "更新時間（UTC+8）": format_time_taipei(tag.updated_at),
+            }
+        )
+    return rows
 
 
 def build_ui_env(
@@ -345,6 +401,9 @@ class _NodeAccumulator:
         investigable: bool,
         is_previous_target: bool = False,
         is_flagged: bool = False,
+        user_tag: str = "",
+        user_tag_category: str = "",
+        user_tag_note: str = "",
     ) -> None:
         self.node_id = node_id
         self.role = role
@@ -352,6 +411,9 @@ class _NodeAccumulator:
         self.investigable = investigable
         self.is_previous_target = is_previous_target
         self.is_flagged = is_flagged
+        self.user_tag = user_tag
+        self.user_tag_category = user_tag_category
+        self.user_tag_note = user_tag_note
         self.inbound_count = 0
         self.outbound_count = 0
         self.tx_hashes: set[str] = set()
@@ -421,6 +483,9 @@ class _NodeAccumulator:
             first_seen_taipei=first_seen,
             last_seen_taipei=last_seen,
             related_txs=tuple(self.related_txs),
+            user_tag=self.user_tag,
+            user_tag_category=self.user_tag_category,
+            user_tag_note=self.user_tag_note,
         )
 
 
@@ -448,6 +513,7 @@ def build_node_details_map(
     findings: list[Finding],
     *,
     previous_addresses: Collection[str] = (),
+    user_tags: Mapping[str, AddressTag] | None = None,
 ) -> dict[str, NodeDetailView]:
     """Compute deterministic per-node detail summaries from ``bundle`` and ``findings``."""
     target_lower = bundle.target_address.lower()
@@ -491,6 +557,7 @@ def build_node_details_map(
         else:
             role = "關聯地址"
             color = COLOR_COUNTERPARTY_NODE
+        tag = _lookup_tag(key, user_tags)
         node = _NodeAccumulator(
             key,
             role=role,
@@ -498,6 +565,9 @@ def build_node_details_map(
             investigable=key not in _NON_INVESTIGABLE_NODES,
             is_previous_target=is_prev,
             is_flagged=is_flagged,
+            user_tag=tag.label if tag is not None else "",
+            user_tag_category=tag.category if tag is not None else "",
+            user_tag_note=tag.note if tag is not None else "",
         )
         for pat in addr_patterns.get(low, ()):
             node.add_pattern(pat)
@@ -620,9 +690,11 @@ def build_address_summary_rows(
 
     rows: list[dict[str, str | int]] = []
     for d in investigable_nodes:
+        tag_disp = f"[{d.user_tag_category}] {d.user_tag}" if d.user_tag else "-"
         rows.append(
             {
                 "角色": d.role,
+                "人工自訂標籤": tag_disp,
                 "地址": d.node_id,
                 "交易筆數": d.tx_count,
                 "轉入／轉出": f"{d.inbound_count} / {d.outbound_count}",
@@ -903,6 +975,41 @@ div.vis-tooltip {
   flex-shrink: 0;
 }
 #tc-node-inspector .tc-mini-btn:hover { background: #475569; }
+#tc-node-inspector .tc-tag-chip {
+  display: inline-block;
+  background: #4c1d95;
+  color: #ede9fe;
+  border: 1px solid #7c3aed;
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-size: 11.5px;
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+#tc-node-inspector .tc-tag-editor {
+  background: #1e293b;
+  border: 1px solid #334155;
+  border-radius: 6px;
+  padding: 8px;
+  margin-top: 8px;
+  margin-bottom: 8px;
+}
+#tc-node-inspector .tc-tag-input {
+  width: 100%;
+  box-sizing: border-box;
+  background: #0f172a;
+  color: #f8fafc;
+  border: 1px solid #475569;
+  border-radius: 5px;
+  padding: 5px 8px;
+  font-size: 12px;
+  margin-top: 4px;
+  margin-bottom: 6px;
+}
+#tc-node-inspector .tc-tag-btns {
+  display: flex;
+  gap: 6px;
+}
 </style>
 <div id="tc-graph-legend" aria-label="圖譜顏色涵義"></div>
 <div id="tc-graph-toolbar" aria-label="圖譜排版與篩選控制"></div>
@@ -996,6 +1103,94 @@ div.vis-tooltip {
     parent.appendChild(row);
   }
 
+  function setParentReactInput(pwin, input, val) {
+    input.focus();
+    var prevVal = input.value;
+    var setter = Object.getOwnPropertyDescriptor(
+      pwin.HTMLInputElement.prototype,
+      "value"
+    ).set;
+    setter.call(input, val);
+    if (input._valueTracker) {
+      input._valueTracker.setValue(prevVal);
+    }
+    input.dispatchEvent(new pwin.Event("input", { bubbles: true }));
+    input.dispatchEvent(
+      new pwin.KeyboardEvent("keydown", {
+        key: "Enter",
+        code: "Enter",
+        keyCode: 13,
+        which: 13,
+        bubbles: true,
+      })
+    );
+    input.dispatchEvent(new pwin.Event("change", { bubbles: true }));
+    input.blur();
+  }
+
+  function applyLocalNodeTagDisplay(nodeId, newLabel) {
+    var info = detailsMap[nodeId];
+    if (info) {
+      info.user_tag = newLabel;
+      if (!newLabel) {
+        info.user_tag_category = "";
+        info.user_tag_note = "";
+      } else if (!info.user_tag_category) {
+        info.user_tag_category = "一般備註";
+      }
+    }
+    for (var i = 0; i < rawNodes.length; i++) {
+      if (String(rawNodes[i].id) === String(nodeId)) {
+        var baseLbl = rawNodes[i].base_label || rawNodes[i].label || shortId(nodeId);
+        rawNodes[i].label = newLabel ? ("[" + newLabel + "]\n" + baseLbl) : baseLbl;
+      }
+    }
+    if (window.nodes && typeof window.nodes.get === "function" && typeof window.nodes.update === "function") {
+      var cur = window.nodes.get(nodeId);
+      if (cur) {
+        var baseL = cur.base_label || shortId(nodeId);
+        window.nodes.update({
+          id: cur.id,
+          label: newLabel ? ("[" + newLabel + "]\n" + baseL) : baseL,
+        });
+      }
+    }
+  }
+
+  function triggerParentTagAction(addr, labelText, isDelete, hintEl) {
+    var trimmed = String(labelText || "").trim();
+    if (!isDelete && !trimmed) {
+      hintEl.textContent = "請先輸入標籤名稱。";
+      return;
+    }
+    applyLocalNodeTagDisplay(addr, isDelete ? "" : trimmed);
+    try {
+      var pwin = window.parent;
+      var pdoc = pwin && pwin.document;
+      if (!pdoc) { throw new Error("no parent"); }
+      var addrInput = pdoc.querySelector('input[aria-label="標籤目標地址"]');
+      var labelInput = pdoc.querySelector('input[aria-label="標籤名稱（人工自訂）"]');
+      if (!addrInput || !labelInput) { throw new Error("tag inputs not found"); }
+      setParentReactInput(pwin, addrInput, addr);
+      setParentReactInput(pwin, labelInput, isDelete ? "" : trimmed);
+
+      var targetBtnText = isDelete ? "刪除標籤" : "儲存標籤";
+      hintEl.textContent = isDelete ? "正在移除本機標籤..." : "正在儲存標籤至本機...";
+      setTimeout(function () {
+        var buttons = pdoc.querySelectorAll("button");
+        for (var i = 0; i < buttons.length; i++) {
+          if ((buttons[i].textContent || "").trim() === targetBtnText) {
+            buttons[i].click();
+            return;
+          }
+        }
+        hintEl.textContent = "已更新圖譜顯示；請至左側「地址標籤管理」點擊「" + targetBtnText + "」完成保存。";
+      }, 450);
+    } catch (err) {
+      hintEl.textContent = "已暫時更新圖譜顯示；請至左側「地址標籤管理」或下方清單彈窗保存。";
+    }
+  }
+
   function triggerParentInvestigate(addr, hintEl) {
     try {
       var pwin = window.parent;
@@ -1004,28 +1199,7 @@ div.vis-tooltip {
       var input = pdoc.querySelector('input[aria-label="目標鏈上地址"]');
       if (!input) { throw new Error("input not found"); }
 
-      input.focus();
-      var prevVal = input.value;
-      var setter = Object.getOwnPropertyDescriptor(
-        pwin.HTMLInputElement.prototype,
-        "value"
-      ).set;
-      setter.call(input, addr);
-      if (input._valueTracker) {
-        input._valueTracker.setValue(prevVal);
-      }
-      input.dispatchEvent(new pwin.Event("input", { bubbles: true }));
-      input.dispatchEvent(
-        new pwin.KeyboardEvent("keydown", {
-          key: "Enter",
-          code: "Enter",
-          keyCode: 13,
-          which: 13,
-          bubbles: true,
-        })
-      );
-      input.dispatchEvent(new pwin.Event("change", { bubbles: true }));
-      input.blur();
+      setParentReactInput(pwin, input, addr);
 
       hintEl.textContent = "已填入地址，正在啟動鏈上調查...";
       setTimeout(function () {
@@ -1073,6 +1247,17 @@ div.vis-tooltip {
     addrBox.textContent = info.node_id;
     panel.appendChild(addrBox);
 
+    if (info.user_tag) {
+      var chip = document.createElement("div");
+      chip.className = "tc-tag-chip";
+      var catPrefix = info.user_tag_category ? ("[" + info.user_tag_category + "] ") : "";
+      chip.textContent = "人工自訂標籤：" + catPrefix + info.user_tag;
+      panel.appendChild(chip);
+      if (info.user_tag_note) {
+        addRow(panel, "標籤備註", info.user_tag_note);
+      }
+    }
+
     addRow(panel, "涉及交易統計", "共 " + info.tx_count + " 筆（轉入 " + info.inbound_count + " ／ 轉出 " + info.outbound_count + "）");
     addRow(panel, "轉入合計", info.inbound_totals.length ? info.inbound_totals.join("、") : "無");
     addRow(panel, "轉出合計", info.outbound_totals.length ? info.outbound_totals.join("、") : "無");
@@ -1097,6 +1282,46 @@ div.vis-tooltip {
 
     var hint = document.createElement("div");
     hint.className = "tc-hint";
+
+    if (info.investigable) {
+      var tagBox = document.createElement("div");
+      tagBox.className = "tc-tag-editor";
+      var tagLbl = document.createElement("div");
+      tagLbl.className = "tc-label";
+      tagLbl.textContent = "快速設定人工自訂標籤（保存於本機）";
+      var tagInput = document.createElement("input");
+      tagInput.className = "tc-tag-input";
+      tagInput.type = "text";
+      tagInput.maxLength = 60;
+      tagInput.placeholder = "輸入自訂標籤名稱（如：待查中繼錢包 A）";
+      tagInput.value = info.user_tag || "";
+      var tagBtns = document.createElement("div");
+      tagBtns.className = "tc-tag-btns";
+      var saveTagBtn = document.createElement("button");
+      saveTagBtn.className = "tc-mini-btn";
+      saveTagBtn.type = "button";
+      saveTagBtn.textContent = "儲存標籤";
+      saveTagBtn.onclick = function () {
+        triggerParentTagAction(info.node_id, tagInput.value, false, hint);
+      };
+      tagBtns.appendChild(saveTagBtn);
+      if (info.user_tag) {
+        var delTagBtn = document.createElement("button");
+        delTagBtn.className = "tc-mini-btn";
+        delTagBtn.type = "button";
+        delTagBtn.textContent = "移除標籤";
+        delTagBtn.onclick = function () {
+          tagInput.value = "";
+          triggerParentTagAction(info.node_id, "", true, hint);
+        };
+        tagBtns.appendChild(delTagBtn);
+      }
+      tagBox.appendChild(tagLbl);
+      tagBox.appendChild(tagInput);
+      tagBox.appendChild(tagBtns);
+      panel.appendChild(tagBox);
+    }
+
     var actions = document.createElement("div");
     actions.className = "tc-actions";
 
@@ -1175,14 +1400,16 @@ div.vis-tooltip {
 
     var fromId = String(edge.from || "");
     var toId = String(edge.to || "");
-    addRow(panel, "來源地址（From）", fromId);
-    addRow(panel, "去向地址（To）", toId);
+    var fromInfo = detailsMap[fromId];
+    var toInfo = detailsMap[toId];
+    var fromDisplay = (fromInfo && fromInfo.user_tag) ? ("[" + fromInfo.user_tag + "] " + fromId) : fromId;
+    var toDisplay = (toInfo && toInfo.user_tag) ? ("[" + toInfo.user_tag + "] " + toId) : toId;
+    addRow(panel, "來源地址（From）", fromDisplay);
+    addRow(panel, "去向地址（To）", toDisplay);
     addRow(panel, "涉入疑似態樣", patList.length ? patList.join("、") : "無");
 
     var navActions = document.createElement("div");
     navActions.className = "tc-actions";
-    var fromInfo = detailsMap[fromId];
-    var toInfo = detailsMap[toId];
     if (fromInfo && fromInfo.investigable) {
       var fromBtn = document.createElement("button");
       fromBtn.className = "tc-btn-primary";
@@ -1279,6 +1506,7 @@ div.vis-tooltip {
     rawNodes = [];
     for (var i = 0; i < nItems.length; i++) {
       var n = cloneObj(nItems[i]);
+      n.base_label = n.label;
       n.title = cleanTitleText(n.title);
       var info = detailsMap[String(n.id)];
       if (info && info.is_previous_target) {
@@ -1295,6 +1523,11 @@ div.vis-tooltip {
         n.size = 22;
         n.title = info.role + "\n" + info.node_id;
         if (window.nodeColors) { window.nodeColors[n.id] = colorObj; }
+      }
+      if (info && info.user_tag) {
+        n.label = "[" + info.user_tag + "]\n" + n.base_label;
+        var tagLine = "人工自訂標籤：" + info.user_tag;
+        n.title = n.title ? (tagLine + "\n" + n.title) : tagLine;
       }
       rawNodes.push(n);
     }
@@ -1821,6 +2054,9 @@ def inject_graph_node_inspector(
             "patterns": list(d.patterns),
             "first_seen_taipei": d.first_seen_taipei,
             "last_seen_taipei": d.last_seen_taipei,
+            "user_tag": d.user_tag,
+            "user_tag_category": d.user_tag_category,
+            "user_tag_note": d.user_tag_note,
             "recent_txs": [
                 {
                     "tx_hash": tx["TxHash"],

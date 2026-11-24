@@ -19,11 +19,16 @@ import streamlit.components.v1 as components
 from tracecopilot.config import AppConfig, ConfigError, load_config, load_models_catalog
 from tracecopilot.domain import Chain, PipelineResult
 from tracecopilot.pipeline import (
+    TAG_CATEGORIES,
+    AddressTag,
     RetrievalSummary,
+    delete_address_tag,
     list_saved_cases,
+    load_address_tags,
     load_case_result,
     retrieve_case_references,
     run_investigation,
+    upsert_address_tag,
 )
 from tracecopilot.report import FIXED_FOOTER_DISCLAIMER
 from tracecopilot.ui.viewmodels import (
@@ -34,6 +39,7 @@ from tracecopilot.ui.viewmodels import (
     build_llm_display_sections,
     build_node_details_map,
     build_retrieval_rows,
+    build_tags_summary_rows,
     build_transactions_rows,
     build_ui_env,
     format_coverage_summary,
@@ -84,11 +90,21 @@ def _list_verified_models(provider: str) -> list[str]:
     return list(dict.fromkeys(m for m in candidates if m and m.upper() != "TODO"))
 
 
-def _open_address_detail_dialog(detail: NodeDetailView, chain: Chain) -> None:
+def _open_address_detail_dialog(
+    detail: NodeDetailView,
+    chain: Chain,
+    *,
+    data_dir: Path | None = None,
+) -> None:
     @st.dialog("地址詳細資料", width="large")
     def _dialog() -> None:
         st.caption(f"角色：{detail.role}")
         st.code(detail.node_id, language=None)
+        if detail.user_tag:
+            st.info(
+                f"人工自訂標籤（本機）：[{detail.user_tag_category}] {detail.user_tag}"
+                + (f"｜備註：{detail.user_tag_note}" if detail.user_tag_note else "")
+            )
 
         c1, c2, c3 = st.columns(3)
         c1.metric("涉及交易筆數", detail.tx_count)
@@ -99,6 +115,61 @@ def _open_address_detail_dialog(detail: NodeDetailView, chain: Chain) -> None:
         st.write(f"**轉出合計**：{'、'.join(detail.outbound_totals) or '無'}")
         st.write(f"**涉入疑似態樣**：{'、'.join(detail.patterns) or '無'}")
         st.caption(f"時間區間（UTC+8）：{detail.first_seen_taipei} ～ {detail.last_seen_taipei}")
+
+        if detail.investigable and data_dir is not None:
+            st.divider()
+            st.subheader("人工自訂標籤（僅存於本機 data/address_tags.json）")
+            categories = list(TAG_CATEGORIES)
+            default_cat_idx = (
+                categories.index(detail.user_tag_category)
+                if detail.user_tag_category in categories
+                else 0
+            )
+            dlg_label = st.text_input(
+                "此地址自訂標籤",
+                value=detail.user_tag,
+                placeholder="輸入自訂標籤（例：待查中繼錢包 A）",
+                key=f"dlg_tag_label_{detail.node_id}",
+            )
+            dlg_cat = st.selectbox(
+                "此地址標籤分類",
+                categories,
+                index=default_cat_idx,
+                key=f"dlg_tag_cat_{detail.node_id}",
+            )
+            dlg_note = st.text_input(
+                "此地址標籤備註（選填）",
+                value=detail.user_tag_note,
+                placeholder="選填人工複核備註",
+                key=f"dlg_tag_note_{detail.node_id}",
+            )
+            tb1, tb2 = st.columns(2)
+            with tb1:
+                if st.button(
+                    "儲存此地址標籤",
+                    use_container_width=True,
+                    key=f"dlg_save_tag_{detail.node_id}",
+                ):
+                    try:
+                        upsert_address_tag(
+                            data_dir,
+                            address=detail.node_id,
+                            label=dlg_label,
+                            category=dlg_cat,
+                            note=dlg_note,
+                        )
+                        st.rerun()
+                    except ValueError as exc:
+                        st.error(str(exc))
+            with tb2:
+                if st.button(
+                    "刪除此地址標籤",
+                    disabled=not bool(detail.user_tag),
+                    use_container_width=True,
+                    key=f"dlg_del_tag_{detail.node_id}",
+                ):
+                    delete_address_tag(data_dir, detail.node_id)
+                    st.rerun()
 
         if detail.related_txs:
             st.subheader("關聯交易明細")
@@ -202,7 +273,7 @@ def _navigate_history(step: int) -> None:
     st.rerun()
 
 
-def _render_navigation_bar() -> None:
+def _render_navigation_bar(user_tags: dict[str, AddressTag] | None = None) -> None:
     history, idx = _ensure_nav_history()
     if not history:
         return
@@ -226,7 +297,7 @@ def _render_navigation_bar() -> None:
         ):
             _navigate_history(1)
     with c_trail:
-        st.caption(format_nav_breadcrumb(history, idx))
+        st.caption(format_nav_breadcrumb(history, idx, user_tags=user_tags))
 
 
 def _record_previous_target(next_result: PipelineResult) -> None:
@@ -382,8 +453,9 @@ def _render_result(
     base_cfg: AppConfig | None = None,
     llm_provider: str = "none",
     llm_api_key: str = "",
+    user_tags: dict[str, AddressTag] | None = None,
 ) -> None:
-    _render_navigation_bar()
+    _render_navigation_bar(user_tags=user_tags)
 
     if result.status == "failed":
         st.error("本次查詢無法完成，請檢視下列錯誤說明：")
@@ -482,6 +554,7 @@ def _render_result(
             bundle,
             result.findings,
             previous_addresses=history_addrs,
+            user_tags=user_tags,
         )
         if result.graph_html_path and Path(result.graph_html_path).is_file():
             raw_graph_html = Path(result.graph_html_path).read_text(encoding="utf-8")
@@ -516,11 +589,15 @@ def _render_result(
                     chosen_addr = str(addr_rows[row_idx]["地址"])
                     chosen_detail = node_details.get(chosen_addr)
                     if chosen_detail is not None:
-                        _open_address_detail_dialog(chosen_detail, bundle.chain)
+                        _open_address_detail_dialog(
+                            chosen_detail,
+                            bundle.chain,
+                            data_dir=base_cfg.data_dir if base_cfg is not None else None,
+                        )
 
     with tab_txs:
         st.subheader("正規化交易佐證明細（UTC+8）")
-        tx_rows = build_transactions_rows(bundle)
+        tx_rows = build_transactions_rows(bundle, user_tags=user_tags)
         if tx_rows:
             st.dataframe(pd.DataFrame(tx_rows), use_container_width=True, hide_index=True)
         else:
@@ -546,7 +623,7 @@ def _render_result(
     st.caption(FIXED_FOOTER_DISCLAIMER)
 
 
-def _render_sidebar(base_cfg: AppConfig) -> tuple[str, str]:
+def _render_sidebar(base_cfg: AppConfig) -> tuple[str, str, dict[str, AddressTag]]:
     pending_sync_addr = st.session_state.pop("pending_sync_address", None)
     pending_sync_chain = st.session_state.pop("pending_sync_chain", None)
     if isinstance(pending_sync_addr, str) and pending_sync_addr.strip():
@@ -653,10 +730,67 @@ def _render_sidebar(base_cfg: AppConfig) -> tuple[str, str]:
             st.caption("尚無已保存之本機案件紀錄。")
 
         st.divider()
+        st.subheader("地址標籤管理（人工自訂）")
+        st.caption(
+            "僅由您手動標記並保存於本機 data/address_tags.json（不自動推斷身分，不影響規則分數與 LLM）。"
+        )
+        tag_addr = st.text_input(
+            "標籤目標地址",
+            placeholder="0x... 或 bc1q... / 1... / 3...",
+            key="sidebar_tag_addr_input",
+        )
+        tag_label = st.text_input(
+            "標籤名稱（人工自訂）",
+            placeholder="例：待查中繼錢包 A",
+            key="sidebar_tag_label_input",
+        )
+        tag_category = st.selectbox(
+            "標籤分類（人工自訂）",
+            list(TAG_CATEGORIES),
+            key="sidebar_tag_category_select",
+        )
+        tag_note = st.text_input(
+            "標籤備註（選填）",
+            placeholder="選填複核備註",
+            key="sidebar_tag_note_input",
+        )
+        tc1, tc2 = st.columns(2)
+        with tc1:
+            if st.button("儲存標籤", use_container_width=True, key="sidebar_save_tag_btn"):
+                try:
+                    saved_tag = upsert_address_tag(
+                        base_cfg.data_dir,
+                        address=tag_addr,
+                        label=tag_label,
+                        category=tag_category,
+                        note=tag_note,
+                    )
+                    st.success(f"已儲存標籤：{saved_tag.label}")
+                except ValueError as exc:
+                    st.error(str(exc))
+        with tc2:
+            if st.button("刪除標籤", use_container_width=True, key="sidebar_delete_tag_btn"):
+                if delete_address_tag(base_cfg.data_dir, tag_addr):
+                    st.success("已移除該地址之本機標籤。")
+                else:
+                    st.info("找不到對應地址之本機標籤。")
+
+        user_tags = load_address_tags(base_cfg.data_dir)
+        if user_tags:
+            st.caption(f"本機已保存 {len(user_tags)} 筆人工自訂標籤：")
+            st.dataframe(
+                pd.DataFrame(build_tags_summary_rows(user_tags)),
+                use_container_width=True,
+                hide_index=True,
+            )
+        else:
+            st.caption("尚無本機自訂標籤。")
+
+        st.divider()
         st.caption(f"LLM 模式：{llm_provider}")
         st.caption(FIXED_FOOTER_DISCLAIMER)
 
-    return llm_provider, llm_api_key
+    return llm_provider, llm_api_key, user_tags
 
 
 def main() -> None:
@@ -672,7 +806,7 @@ def main() -> None:
         st.caption(FIXED_FOOTER_DISCLAIMER)
         return
 
-    llm_provider, llm_api_key = _render_sidebar(base_cfg)
+    llm_provider, llm_api_key, user_tags = _render_sidebar(base_cfg)
 
     current_result = st.session_state.get("pipeline_result")
     if isinstance(current_result, PipelineResult):
@@ -681,6 +815,7 @@ def main() -> None:
             base_cfg=base_cfg,
             llm_provider=llm_provider,
             llm_api_key=llm_api_key,
+            user_tags=user_tags,
         )
     else:
         st.info("請於左側自行輸入所需 API Key 與目標地址執行分析，或載入本機已保存案件。")
