@@ -824,6 +824,16 @@ def test_pipeline_and_ui_semantic_retrieval_flow(
     ui_app.main()
     assert not fake_st_ok.errors
     assert any("高科大 IAI AI Hub" in c for c in fake_st_ok.captions)
+    assert any("已查證模型" in lbl for lbl, _opts in fake_st_ok.selectboxes)
     assert any("向量模型：fake-embedding" in c for c in fake_st_ok.captions)
     assert any("最相關 AML 參考指引" in w for w in fake_st_ok.texts)
     assert any("最相似本機歷史案件" in w for w in fake_st_ok.texts)
+
+    env_with_model = build_ui_env(
+        base_cfg=cfg,
+        etherscan_api_key="",
+        llm_provider="iai",
+        llm_api_key="user-iai-session-val",
+        llm_model="Furen-omni",
+    )
+    assert env_with_model["LLM_MODEL"] == "Furen-omni"

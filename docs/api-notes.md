@@ -49,8 +49,8 @@
 * **驗證方式**：標準 `Authorization: Bearer <API_KEY>`（透過 `openai` SDK 呼叫，僅限 `tracecopilot/llm/` 內 import；金鑰由使用者於 UI 輸入或本機 `.env` 提供，絕不寫死或入版控）。
 * **已驗證端點與模型**：
   * 模型清單：`GET /v1/models`（回傳 12 個模型，含 `Furen-max`、`Furen-std`、`Furen-omni`、`Embedding`、`Furen-reranker`）。
-  * 對話生成：`POST /v1/chat/completions`，預設採用人類選定之 `Furen-max`（`nvidia-nemotron-3-ultra-550b-a55b`）。
-    * **已知邊界條件（2026-11-24 實測）**：`Furen-max` 為推理模型（具 `reasoning_content`）：(a) 伺服器端開啟 `response_format`（`json_schema` 或 `json_object`）會觸發語法異常（重複 `{` 或控制字元）；(b) 預設開啟思考模式處理 20～50 筆交易會耗盡 4,096 tokens 導致回應為空且耗時超過 2 分鐘。因此 `config/models.toml` 設定 `use_response_format = false` 與 `disable_thinking = true`（送出 `extra_body={"chat_template_kwargs": {"enable_thinking": False}}`），實測 20 筆真實交易可在 34 秒內完成並 100% 通過確定性證據核對（若切換為 `Furen-std` 約 1.5 秒）。
+  * 對話生成：`POST /v1/chat/completions`，預設採用高速穩定的 `Furen-std`（`nemotron-3-super-120b`，20 筆交易約 1.5s、50 筆／11 態樣重載約 15～24s 且 `all_verified=True`），並於 `config/models.toml` `allowed_models` 開放已查證之 `Furen-omni`（輕量快速）與 `Furen-max`（550B 深度推理）供側邊欄切換。
+    * **已知邊界條件（2026-11-24 實測）**：(a) 伺服器端開啟 `response_format` 會觸發語法異常，故設 `use_response_format = false` 改由系統提示詞約束並嚴格 Pydantic 解析；(b) 預設開啟思考模式會耗盡 tokens 且卡頓數分鐘，故設 `disable_thinking = true`（`extra_body={"chat_template_kwargs": {"enable_thinking": False}}`）；(c) `Furen-max` 於 50 筆交易時容易超過 45 秒逾時，故日常預設採用 `Furen-std` 搭配 `max_input_items = 25`（優先保留觸發規則之交易並透明標示截斷）與壓縮 JSON 序列化。
   * 向量嵌入：`POST /v1/embeddings`，模型 `Embedding`（`bge-m3-embedding`，`encoding_format="float"`），回傳 1024 維浮點數向量。
   * 語意重排：`POST /v1/rerank`，模型 `Furen-reranker`，接受標準 `Authorization: Bearer` 標頭，回傳 `{"results": [{"index": int, "relevance_score": float, ...}]}`。
 * **使用邊界**：`Embedding` 與 `Furen-reranker` 僅用於本機 AML 參考指引與已保存歷史案件之語意比對（輔助專責人員複核），**絕不**用於取代確定性規則計算或 `grounding/` 逐筆證據核對。

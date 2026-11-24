@@ -36,6 +36,7 @@ class ProviderModelConfig(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     model: str
+    allowed_models: tuple[str, ...] = ()
     verified_on: str
     base_url: str | None = None
     embedding_model: str | None = None
@@ -103,6 +104,7 @@ class LLMConfig(BaseModel):
 
     provider: LLMProviderName = "none"
     model: str | None = None
+    allowed_models: tuple[str, ...] = ()
     verified_on: date | None = None
     api_key: SecretStr | None = None
     base_url: str | None = None
@@ -264,13 +266,18 @@ def _build_llm_config(values: Mapping[str, str], catalog: ModelsCatalog) -> LLMC
         msg = f"Provider {provider!r} verified_on must be YYYY-MM-DD in config/models.toml."
         raise ConfigError(msg) from exc
 
+    allowed_set = tuple(
+        dict.fromkeys([model_name, *(m.strip() for m in entry.allowed_models if m.strip())])
+    )
     env_model = values.get("LLM_MODEL", "").strip()
-    if env_model and env_model != model_name:
-        msg = (
-            f"LLM_MODEL={env_model!r} does not match the verified catalog model "
-            f"{model_name!r} for provider {provider!r} in config/models.toml."
-        )
-        raise ConfigError(msg)
+    if env_model:
+        if env_model not in allowed_set:
+            msg = (
+                f"LLM_MODEL={env_model!r} does not match the verified catalog model "
+                f"{model_name!r} for provider {provider!r} in config/models.toml."
+            )
+            raise ConfigError(msg)
+        model_name = env_model
 
     api_key = (
         _optional_secret(values.get("IAI_API_KEY")) or _optional_secret(values.get("LLM_API_KEY"))
@@ -290,6 +297,7 @@ def _build_llm_config(values: Mapping[str, str], catalog: ModelsCatalog) -> LLMC
     return LLMConfig(
         provider=provider,
         model=model_name,
+        allowed_models=allowed_set,
         verified_on=verified_date,
         api_key=api_key,
         base_url=base_url,

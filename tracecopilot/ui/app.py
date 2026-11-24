@@ -9,13 +9,14 @@ Presentation-only entrypoint (``make run``):
 from __future__ import annotations
 
 import os
+import time
 from pathlib import Path
 
 import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components
 
-from tracecopilot.config import AppConfig, ConfigError, load_config
+from tracecopilot.config import AppConfig, ConfigError, load_config, load_models_catalog
 from tracecopilot.domain import Chain, PipelineResult
 from tracecopilot.pipeline import (
     RetrievalSummary,
@@ -65,6 +66,21 @@ def load_base_config() -> AppConfig:
     non_secret_env["LLM_PROVIDER"] = "none"
     non_secret_env["LLM_API_KEY"] = ""
     return load_config(env=non_secret_env)
+
+
+def _list_verified_models(provider: str) -> list[str]:
+    """Read verified model choices for ``provider`` from ``config/models.toml`` (never hardcoded)."""
+    if provider == "none":
+        return []
+    try:
+        catalog = load_models_catalog()
+    except ConfigError:
+        return []
+    entry = catalog.providers.get(provider)
+    if entry is None:
+        return []
+    candidates = [entry.model.strip(), *(m.strip() for m in entry.allowed_models)]
+    return list(dict.fromkeys(m for m in candidates if m and m.upper() != "TODO"))
 
 
 def _open_address_detail_dialog(detail: NodeDetailView, chain: Chain) -> None:
@@ -129,6 +145,7 @@ def _execute_investigation(
     etherscan_api_key: str,
     llm_provider: str,
     llm_api_key: str,
+    llm_model: str = "",
 ) -> None:
     if not address.strip():
         st.error("請輸入有效的以太坊或比特幣地址。")
@@ -143,21 +160,44 @@ def _execute_investigation(
                 etherscan_api_key=etherscan_api_key,
                 llm_provider=llm_provider,
                 llm_api_key=llm_api_key,
+                llm_model=llm_model,
             )
         )
     except ConfigError as exc:
         st.error(f"API 或模型設定驗證失敗：{exc}")
         return
 
-    with st.spinner("正在擷取交易並執行規則偵測與證據核對..."):
-        new_result = run_investigation(
-            selected_chain,
-            address.strip(),
-            runtime_cfg,
-            limit=limit,
-        )
-        _record_previous_target(new_result)
-        st.session_state["pipeline_result"] = new_result
+    t0 = time.perf_counter()
+    if hasattr(st, "status"):
+        with st.status("正在執行鏈上金流分析...", expanded=True) as status_box:
+
+            def _on_stage(stage_text: str) -> None:
+                status_box.write(stage_text)
+                status_box.update(label=stage_text)
+
+            new_result = run_investigation(
+                selected_chain,
+                address.strip(),
+                runtime_cfg,
+                limit=limit,
+                on_stage=_on_stage,
+            )
+            elapsed = time.perf_counter() - t0
+            status_box.update(
+                label=f"分析完成（共 {elapsed:.1f} 秒）",
+                state="complete",
+                expanded=False,
+            )
+    else:
+        with st.spinner("正在擷取交易並執行規則偵測與證據核對..."):
+            new_result = run_investigation(
+                selected_chain,
+                address.strip(),
+                runtime_cfg,
+                limit=limit,
+            )
+    _record_previous_target(new_result)
+    st.session_state["pipeline_result"] = new_result
 
 
 def _render_semantic_retrieval_section(
@@ -422,6 +462,7 @@ def _render_sidebar(base_cfg: AppConfig) -> tuple[str, str]:
             key="llm_provider_select",
         )
         llm_api_key = ""
+        llm_model = ""
         if llm_provider != "none":
             llm_api_key = st.text_input(
                 "LLM API Key（啟用 LLM 必填）",
@@ -429,9 +470,17 @@ def _render_sidebar(base_cfg: AppConfig) -> tuple[str, str]:
                 placeholder="請輸入對應之 LLM API Key",
                 key="llm_api_key_input",
             )
+            verified_models = _list_verified_models(llm_provider)
+            if len(verified_models) > 1:
+                llm_model = st.selectbox(
+                    "已查證模型（來自 config/models.toml）",
+                    verified_models,
+                    key=f"verified_model_select_{llm_provider}",
+                )
             if llm_provider == "iai":
                 st.caption(
-                    "高科大 IAI AI Hub 支援對話紅旗解釋與 Embedding／Reranker 語意檢索；模型與端點取自 config/models.toml。"
+                    "高科大 IAI AI Hub 支援對話紅旗解釋與 Embedding／Reranker 語意檢索；"
+                    "建議日常查詢使用預設高速模型，複雜案件再切換至大模型。"
                 )
             else:
                 st.caption(
@@ -472,6 +521,7 @@ def _render_sidebar(base_cfg: AppConfig) -> tuple[str, str]:
                 etherscan_api_key=etherscan_api_key,
                 llm_provider=llm_provider,
                 llm_api_key=llm_api_key,
+                llm_model=llm_model,
             )
 
         st.divider()

@@ -12,7 +12,7 @@
 ## 決策
 
 1. **新增 `iai` provider 並複用既有 `openai` SDK（零新依賴）**
-   - 在 `config/models.toml` 新增 `[providers.iai]`，由設定檔管理 `model = "Furen-max"`、`verified_on = "2026-11-24"`、`base_url`、`embedding_model = "Embedding"`、`reranker_model = "Furen-reranker"`、`use_response_format = false` 與 `disable_thinking = true`。
+   - 在 `config/models.toml` 新增 `[providers.iai]`，由設定檔管理預設高速模型 `model = "Furen-std"`、已查證清單 `allowed_models = ["Furen-std", "Furen-omni", "Furen-max"]`、`verified_on = "2026-11-24"`、`base_url`、`embedding_model = "Embedding"`、`reranker_model = "Furen-reranker"`、`use_response_format = false`、`disable_thinking = true` 與 `max_input_items = 25`（因 2026-11-24 實測 550B `Furen-max` 於 50 筆交易容易超過 45 秒逾時，而 `Furen-std` 於 50 筆／11 態樣重載仍可穩定完成並 100% 通過確定性證據核對）。
    - `OpenAILLMClient` 擴充支援可選 `base_url`、`provider_name`、`use_response_format` 與 `disable_thinking`；當 `use_response_format = false` 時，改將 JSON Schema 附於系統提示詞並以既有 Pydantic 嚴格解析＋單次修復重試確保輸出合法（因 2026-11-24 實測 `Furen-max` 開啟伺服器端 `response_format` 會觸發語法損毀），並於 `disable_thinking = true` 時傳遞 `extra_body={"chat_template_kwargs": {"enable_thinking": False}}` 避免推理 token 耗盡卡頓。
    - 所有 SDK 呼叫與 HTTP 傳輸（包含 `/v1/embeddings` 與 `/v1/rerank`）均透過 `openai.OpenAI` 執行，嚴格限制於 `tracecopilot/llm/` 內，維持 `make layers` 全綠且不引入任何新套件或向量資料庫。
 

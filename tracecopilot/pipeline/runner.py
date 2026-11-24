@@ -55,12 +55,18 @@ def run_investigation(
     typology_path: Path = DEFAULT_TYPOLOGY_PATH,
     persist_case: bool = True,
     retry_wait_s: float = 0.5,
+    on_stage: Callable[[str], None] | None = None,
 ) -> PipelineResult:
     """Execute ingest -> detect -> llm -> grounding -> graph -> report with degradation."""
     warnings: list[str] = []
     degraded = False
 
+    def _notify(stage_text: str) -> None:
+        if on_stage is not None:
+            on_stage(stage_text)
+
     # Stage 1: Ingest
+    _notify("1/4 擷取鏈上公開交易資料中...")
     try:
         bundle = ingest_address(
             chain,
@@ -80,6 +86,7 @@ def run_investigation(
         warnings.append("資料涵蓋範圍不完整（complete=False），請專責人員留意未涵蓋之交易區段。")
 
     # Stage 2: Deterministic Rule Detection
+    _notify("2/4 執行確定性異常態樣規則偵測中...")
     findings, risk_score = run_detectors(bundle, cfg.rules)
 
     # Stage 3 & 4: Optional LLM Explanation + Mandatory Deterministic Grounding
@@ -101,6 +108,8 @@ def run_investigation(
         if cfg.llm.provider == "none" and llm_client is _UNSET:
             warnings.append("未使用 LLM 解釋（LLM_PROVIDER=none），以下為規則偵測結果。")
     else:
+        model_label = cfg.llm.model or cfg.llm.provider
+        _notify(f"3/4 呼叫 LLM（{model_label}）並執行確定性證據核對中...")
         try:
             llm_res, truncated = explain_case(
                 resolved_llm,
@@ -129,6 +138,7 @@ def run_investigation(
             warnings.append(f"LLM 解釋不可用，以下為規則偵測結果（{type(exc).__name__}）。")
 
     # Stage 5: Graph Export
+    _notify("4/4 產出資金流向圖譜與 STR 初審草稿 PDF 中...")
     graph_html_path: str | None = None
     graph_out = cfg.data_dir / "graphs" / f"{bundle.case_id}.html"
     run_graph: GraphExporter = graph_exporter if graph_exporter is not None else export_graph_html

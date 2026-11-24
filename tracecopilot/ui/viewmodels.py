@@ -278,9 +278,10 @@ def build_ui_env(
     etherscan_api_key: str,
     llm_provider: str,
     llm_api_key: str,
+    llm_model: str = "",
 ) -> dict[str, str]:
     """Build an explicit env mapping using ONLY user-entered UI keys (no ``.env`` fallback)."""
-    return {
+    env_map = {
         "ETHERSCAN_API_KEY": etherscan_api_key.strip(),
         "ETHERSCAN_BASE_URL": base_cfg.data_sources.etherscan_base_url,
         "ETHERSCAN_RPS": str(base_cfg.data_sources.etherscan_rps),
@@ -294,6 +295,9 @@ def build_ui_env(
         "LLM_DEBUG_DUMP": "1" if base_cfg.llm.debug_dump else "0",
         "TRACECOPILOT_DATA_DIR": str(base_cfg.data_dir),
     }
+    if llm_model.strip():
+        env_map["LLM_MODEL"] = llm_model.strip()
+    return env_map
 
 
 def _format_decimal_clean(value: Decimal) -> str:

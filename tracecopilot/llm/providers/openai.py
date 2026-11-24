@@ -94,11 +94,18 @@ class OpenAILLMClient:
                     },
                 }
             else:
-                schema_text = json.dumps(target_schema.model_json_schema(), ensure_ascii=False)
+                schema_text = json.dumps(
+                    target_schema.model_json_schema(),
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                )
                 effective_sys = (
                     f"{sys_text}\n\n"
                     "輸出格式補充規定：請僅輸出單一合法 JSON 物件，不要輸出 Markdown 程式碼區塊（```）或任何前後說明文字；"
-                    "若未觸發異常態樣，請將 red_flags 輸出為空陣列 [] 並於 case_summary_zh 精要說明。\n"
+                    "請依不重複之 pattern 合併撰寫重點紅旗（每種 pattern 至多 1 則、說明 1 至 2 句精要中文，"
+                    "每則檢附 1 至 3 筆最具代表性之 evidence 交易，勿逐筆展開全部交易）；"
+                    "每個 evidence 的 tx_hash 必須完整照抄 transactions 內之交易雜湊（不可填寫錢包地址）；"
+                    "若 rule_findings 為空陣列，請將 red_flags 輸出為空陣列 [] 並於 case_summary_zh 精要說明。\n"
                     f"目標 JSON Schema：\n{schema_text}"
                 )
             if self._disable_thinking:

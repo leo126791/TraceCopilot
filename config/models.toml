@@ -14,13 +14,14 @@ max_output_tokens = 2000
 timeout_s = 60
 
 [providers.iai]
-model = "Furen-max"
+model = "Furen-std"
+allowed_models = ["Furen-std", "Furen-omni", "Furen-max"]
 verified_on = "2026-11-24"  # YYYY-MM-DD（由人類指定並於 2026-11-24 實測 NKUST IAI AI Hub 驗證）
 base_url = "https://www.iai.nkust.edu.tw/aihub/v1"
 embedding_model = "Embedding"
 reranker_model = "Furen-reranker"
 use_response_format = false
 disable_thinking = true
-max_input_items = 50
-max_output_tokens = 4096
-timeout_s = 90
+max_input_items = 25
+max_output_tokens = 2500
+timeout_s = 45
