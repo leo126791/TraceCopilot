@@ -224,6 +224,7 @@ class _FakeStreamlit:
         self.text_inputs: list[tuple[str, dict[str, Any]]] = []
         self.downloads: list[tuple[str, bytes, str]] = []
         self.dataframes: list[Any] = []
+        self.bar_charts: list[Any] = []
         self.rerun_count = 0
 
     def __enter__(self) -> _FakeStreamlit:
@@ -286,6 +287,31 @@ class _FakeStreamlit:
     def spinner(self, _text: str) -> _DummyContext:
         return _DummyContext()
 
+    def expander(self, _label: str, **_kwargs: Any) -> _DummyContext:
+        return _DummyContext()
+
+    def bar_chart(self, data: Any, **_kwargs: Any) -> None:
+        self.bar_charts.append(data)
+
+    def multiselect(self, _label: str, options: list[str], **kwargs: Any) -> list[str]:
+        key = kwargs.get("key")
+        if isinstance(key, str) and key in self.session_state:
+            return list(self.session_state[key])
+        default = kwargs.get("default")
+        return list(default) if isinstance(default, list) else list(options)
+
+    def checkbox(self, _label: str, **kwargs: Any) -> bool:
+        key = kwargs.get("key")
+        if isinstance(key, str) and key in self.session_state:
+            return bool(self.session_state[key])
+        return bool(kwargs.get("value", False))
+
+    def text_area(self, _label: str, **kwargs: Any) -> str:
+        key = kwargs.get("key")
+        if isinstance(key, str) and key in self.session_state:
+            return str(self.session_state[key])
+        return str(kwargs.get("value", ""))
+
     def columns(self, spec: int | list[int | float]) -> list[_FakeColumn]:
         count = spec if isinstance(spec, int) else len(spec)
         return [_FakeColumn(self.metrics) for _ in range(count)]
@@ -327,6 +353,8 @@ class _FakeStreamlit:
             return ""
         if isinstance(key, str) and key in self.session_state:
             return str(self.session_state[key])
+        if "value" in kwargs:
+            return str(kwargs["value"])
         return self._address_input
 
     def slider(self, _label: str, **_kwargs: Any) -> int:
@@ -472,8 +500,12 @@ def test_app_main_loads_saved_case_embeds_pyvis_and_offers_pdf_download(
     assert FIXED_FOOTER_DISCLAIMER in all_output
     assert len(embedded_html) == 1
     assert "pyvis-graph" in embedded_html[0]
-    assert len(fake_st.downloads) == 1
+    assert len(fake_st.downloads) == 5
     assert fake_st.downloads[0][1].startswith(b"%PDF-1.7")
+    assert any("CSV" in lbl for lbl, _d, _n in fake_st.downloads)
+    assert any("SHA-256" in lbl for lbl, _d, _n in fake_st.downloads)
+    assert any(".zip" in lbl for lbl, _d, _n in fake_st.downloads)
+    assert len(fake_st.bar_charts) == 1
 
 
 def test_app_handles_config_error_failed_result_and_btc_legend(

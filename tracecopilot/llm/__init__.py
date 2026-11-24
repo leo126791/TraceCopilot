@@ -16,6 +16,11 @@ from tracecopilot.llm.providers import (
     GeminiLLMClient,
     OpenAILLMClient,
 )
+from tracecopilot.llm.qa import (
+    CaseQAAnswer,
+    answer_case_question_with_llm,
+    sanitize_question_text,
+)
 from tracecopilot.llm.retrieval import (
     DEFAULT_AML_REFERENCES_PATH,
     FakeSemanticClient,
@@ -39,6 +44,7 @@ from tracecopilot.llm.sanitize import (
 __all__ = [
     "DEFAULT_AML_REFERENCES_PATH",
     "INVALID_ASSET_PLACEHOLDER",
+    "CaseQAAnswer",
     "FakeLLMCall",
     "FakeLLMClient",
     "FakeSemanticClient",
@@ -54,6 +60,7 @@ __all__ = [
     "RetrievedMatch",
     "SemanticClient",
     "Usage",
+    "answer_case_question_with_llm",
     "build_case_query_text",
     "build_explanation_input",
     "cosine_similarity",
@@ -63,6 +70,7 @@ __all__ = [
     "load_aml_reference_docs",
     "load_prompt",
     "retrieve_similar_context",
+    "sanitize_question_text",
     "sanitize_token_text",
     "summarize_saved_case_doc",
 ]

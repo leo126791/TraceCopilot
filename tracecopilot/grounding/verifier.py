@@ -327,3 +327,35 @@ def verify_explanation(bundle: CaseBundle, explanation: LLMExplanation) -> Groun
         all_verified=all_verified,
         review_items=review_items,
     )
+
+
+def verify_evidence_claim(
+    bundle: CaseBundle,
+    text: str,
+    evidence: list[EvidenceRef],
+) -> tuple[GroundingVerdict, list[EvidenceCheck], list[str]]:
+    """Deterministically verify an arbitrary LLM text claim and its ``EvidenceRef`` list.
+
+    Enforces exact same zero-tolerance rules as ``verify_explanation``:
+    - Every ``EvidenceRef`` must match ``bundle.transactions`` on hash, log/asset, addresses,
+      exact ``Decimal`` amount, and UTC timestamp.
+    - Every 64-hex TxHash appearing in ``text`` must exist in ``bundle.transactions``.
+    """
+    evm_by_hash: dict[str, list[EvmTransfer]] = {}
+    btc_by_hash: dict[str, BtcTransaction] = {}
+    for tx in bundle.transactions:
+        norm_hash = tx.tx_hash.lower()
+        if isinstance(tx, EvmTransfer):
+            evm_by_hash.setdefault(norm_hash, []).append(tx)
+        else:
+            btc_by_hash[norm_hash] = tx
+
+    known_hashes: set[str] = set(evm_by_hash) | set(btc_by_hash)
+    checks = [_check_evidence(ev, evm_by_hash, btc_by_hash, bundle.coverage) for ev in evidence]
+    unreferenced = _find_unreferenced_hashes(text, known_hashes)
+
+    if unreferenced or any(c.verdict == "unsupported" for c in checks):
+        return "unsupported", checks, unreferenced
+    if any(c.verdict == "out_of_scope" for c in checks):
+        return "out_of_scope", checks, unreferenced
+    return "verified", checks, []

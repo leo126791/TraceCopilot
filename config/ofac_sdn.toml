@@ -1,0 +1,64 @@
+# Offline public official sanctions list snapshot for deterministic address screening (ADR-0009).
+# Source: U.S. Department of the Treasury — Office of Foreign Assets Control (OFAC) SDN List.
+# Strictly offline matching: TraceCopilot never sends case addresses to external watchlist APIs.
+# Matches indicate an address appears on a published official list for human compliance review only.
+
+list_version = "2026-11-24"
+source_authority = "U.S. Department of the Treasury — OFAC Specially Designated Nationals (SDN) List"
+source_url = "https://ofac.treasury.gov/sanctions-list-service"
+
+[[entries]]
+address = "0x8589427373d6d84e98730d7795d8f6f8731fda16"
+chain = "ethereum"
+program = "CYBER2"
+designation = "OFAC SDN Public Designation (Tornado Cash Router)"
+published_date = "2022-11-08"
+
+[[entries]]
+address = "0xd90e2f925da726b50c4ed8d0fb90ad053324f31b"
+chain = "ethereum"
+program = "CYBER2"
+designation = "OFAC SDN Public Designation (Tornado Cash Proxy)"
+published_date = "2022-11-08"
+
+[[entries]]
+address = "0x722122df12d4e14e13ac3b6895a86e84145b6967"
+chain = "ethereum"
+program = "CYBER2"
+designation = "OFAC SDN Public Designation (Tornado Cash Pool)"
+published_date = "2022-11-08"
+
+[[entries]]
+address = "0x098b716b8aaf21512996dc57eb0615e2383e2f96"
+chain = "ethereum"
+program = "DPRK3"
+designation = "OFAC SDN Public Designation (Cyber-Related Digital Currency Address)"
+published_date = "2022-04-14"
+
+[[entries]]
+address = "0xa0e1c89ef1a489c9c7de96311ed5ce5d32c20e4b"
+chain = "ethereum"
+program = "DPRK3"
+designation = "OFAC SDN Public Designation (Cyber-Related Digital Currency Address)"
+published_date = "2022-04-22"
+
+[[entries]]
+address = "12QtD5BFwRsdNsAZY76UVE1xyCGNTojH9h"
+chain = "bitcoin"
+program = "CYBER2"
+designation = "OFAC SDN Public Designation (Cyber-Related BTC Address)"
+published_date = "2018-11-28"
+
+[[entries]]
+address = "1AjZPMsnmpdK2Rv9KQNfMurTXinscVro9V"
+chain = "bitcoin"
+program = "CYBER2"
+designation = "OFAC SDN Public Designation (Cyber-Related BTC Address)"
+published_date = "2018-11-28"
+
+[[entries]]
+address = "bc1q5shngj24323nsrmxv99st02na6srekfctt30ch"
+chain = "bitcoin"
+program = "CYBER2"
+designation = "OFAC SDN Public Designation (Sinbad Mixer BTC Address)"
+published_date = "2023-11-29"

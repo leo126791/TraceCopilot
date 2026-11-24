@@ -1,0 +1,19 @@
+# Deterministic forensic heuristics configuration (see SKILL.md §8 and ADR-0009).
+# All heuristic thresholds are marked PROVISIONAL = true pending compliance officer sign-off.
+
+[dusting_and_poisoning]
+provisional = true
+# Non-zero EVM transfers at or below this Decimal amount are flagged as micro-dust noise.
+evm_dust_threshold = "0.01"
+# Non-zero BTC outputs at or below this satoshi value are flagged as micro-dust noise.
+btc_dust_threshold_sat = 1000
+# Number of leading/trailing hex characters (after 0x for EVM) matched to flag lookalike poisoning.
+poison_prefix_len = 4
+poison_suffix_len = 4
+
+[btc_clustering]
+provisional = true
+# CoinJoin guard: exclude multi-input BTC txs with >= N distinct inputs AND >= M identical outputs
+# from Common-Input-Ownership heuristic clustering to avoid false-positive grouping.
+coinjoin_min_distinct_inputs = 3
+coinjoin_min_equal_outputs = 3

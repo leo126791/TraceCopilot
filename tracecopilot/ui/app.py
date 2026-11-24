@@ -9,6 +9,7 @@ Presentation-only entrypoint (``make run``):
 from __future__ import annotations
 
 import time
+from decimal import Decimal
 from pathlib import Path
 
 import pandas as pd
@@ -16,20 +17,45 @@ import streamlit as st
 import streamlit.components.v1 as components
 
 from tracecopilot.config import AppConfig, ConfigError, load_config, load_models_catalog
-from tracecopilot.domain import Chain, PipelineResult
+from tracecopilot.domain import CaseBundle, Chain, PipelineResult
 from tracecopilot.pipeline import (
+    PRESET_QA_QUESTIONS,
     TAG_CATEGORIES,
     AddressTag,
+    CaseQAResponse,
+    ForensicsAnalysis,
     RetrievalSummary,
+    add_custom_watchlist_addresses,
+    analyze_case_forensics,
+    answer_case_question,
+    build_evidence_package,
     delete_address_tag,
+    delete_custom_watchlist_address,
     list_saved_cases,
     load_address_tags,
     load_case_result,
+    load_custom_watchlist,
+    load_ofac_watchlist,
     retrieve_case_references,
     run_investigation,
     upsert_address_tag,
 )
 from tracecopilot.report import FIXED_FOOTER_DISCLAIMER
+from tracecopilot.ui.forensic_views import (
+    DirectionFilter,
+    TimelineGranularity,
+    build_btc_cluster_rows,
+    build_coinjoin_rows,
+    build_custom_watchlist_rows,
+    build_digest_rows,
+    build_dust_poison_rows,
+    build_flow_share_rows,
+    build_timeline_view,
+    build_watchlist_hit_rows,
+    filter_case_transactions,
+    list_case_assets,
+    parse_min_amount_input,
+)
 from tracecopilot.ui.viewmodels import (
     NodeDetailView,
     build_address_summary_rows,
@@ -432,12 +458,448 @@ def _render_semantic_retrieval_section(
         st.info("本機尚無其他已保存歷史案件可供語意比對。")
 
 
+def _render_watchlist_and_poison_section(
+    bundle: CaseBundle,
+    forensics: ForensicsAnalysis,
+    *,
+    data_dir: Path | None,
+    user_tags: dict[str, AddressTag] | None,
+) -> None:
+    st.divider()
+    st.subheader("離線公開制裁與觀察清單比對（OFAC SDN ＋ 本機自訂清單）")
+    if forensics.watchlist_hits:
+        st.warning(
+            f"注意：本案檢出 {len(forensics.watchlist_hits)} 筆地址命中離線公開制裁或觀察清單，"
+            "請專責人員執行強化盡職調查（EDD）與人工複核（系統不自動認定）。"
+        )
+        st.dataframe(
+            pd.DataFrame(build_watchlist_hit_rows(forensics.watchlist_hits, user_tags=user_tags)),
+            use_container_width=True,
+            hide_index=True,
+        )
+    else:
+        st.caption(
+            f"已離線比對 {forensics.checked_watchlist_count} 筆同鏈公開制裁／本機觀察清單地址，未發現命中。"
+        )
+
+    with st.expander("管理本機觀察清單與檢視內建 OFAC SDN 公開清單（純離線比對，零外部連線）"):
+        ofac_entries = [e for e in load_ofac_watchlist() if e.chain == bundle.chain.value]
+        if ofac_entries:
+            st.caption(
+                f"內建美國財政部 OFAC SDN 公開清單（{bundle.chain.value}，共 {len(ofac_entries)} 筆）："
+            )
+            st.dataframe(
+                pd.DataFrame(build_custom_watchlist_rows(ofac_entries)),
+                use_container_width=True,
+                hide_index=True,
+            )
+        if data_dir is not None:
+            st.write("**新增或移除本機自訂觀察地址（保存於 data/custom_watchlist.json）**")
+            wl_raw = st.text_area(
+                "輸入觀察地址（可換行或以逗號分隔多筆）",
+                placeholder="0x... 或 bc1q... / 1...",
+                key=f"wl_add_addrs_{bundle.case_id}",
+            )
+            wl_desc = st.text_input(
+                "觀察清單來源／複核備註",
+                value="本機人工匯入觀察地址（供專責人員複核）",
+                key=f"wl_add_desc_{bundle.case_id}",
+            )
+            wc1, wc2 = st.columns(2)
+            with wc1:
+                if st.button("匯入至本機觀察清單", key=f"wl_add_btn_{bundle.case_id}"):
+                    try:
+                        added = add_custom_watchlist_addresses(
+                            data_dir,
+                            chain=bundle.chain,
+                            raw_addresses_text=wl_raw,
+                            designation=wl_desc,
+                        )
+                        st.success(f"已更新本機觀察清單（新增 {added} 筆地址）。")
+                        st.rerun()
+                    except ValueError as exc:
+                        st.error(str(exc))
+            with wc2:
+                del_wl_addr = st.text_input(
+                    "欲移除之本機觀察地址",
+                    placeholder="貼上欲移除之單一地址",
+                    key=f"wl_del_addr_{bundle.case_id}",
+                )
+                if st.button("移除本機觀察地址", key=f"wl_del_btn_{bundle.case_id}"):
+                    if delete_custom_watchlist_address(data_dir, del_wl_addr):
+                        st.success("已自本機觀察清單移除該地址。")
+                        st.rerun()
+                    else:
+                        st.info("本機自訂觀察清單中找不到該地址。")
+
+            custom_entries = load_custom_watchlist(data_dir)
+            if custom_entries:
+                st.caption(f"本機自訂觀察清單（共 {len(custom_entries)} 筆）：")
+                st.dataframe(
+                    pd.DataFrame(build_custom_watchlist_rows(custom_entries)),
+                    use_container_width=True,
+                    hide_index=True,
+                )
+
+    st.divider()
+    st.subheader("地址投毒與零元／粉塵轉帳雜訊偵測（Address Poisoning / Dusting）")
+    if forensics.dust_poison_alerts:
+        st.warning(
+            f"偵測到 {len(forensics.dust_poison_alerts)} 項零元移轉、極小額粉塵或疑似首尾同碼投毒提示（PROVISIONAL）；"
+            "可至「交易明細與多維過濾」分頁勾選一鍵濾除雜訊。"
+        )
+        st.dataframe(
+            pd.DataFrame(build_dust_poison_rows(forensics.dust_poison_alerts)),
+            use_container_width=True,
+            hide_index=True,
+        )
+    else:
+        st.caption("本查詢範圍內未檢出零元移轉、極小額粉塵或首尾同碼模仿地址。")
+
+
+def _render_timeline_and_exposure_tab(
+    bundle: CaseBundle,
+    forensics: ForensicsAnalysis,
+    *,
+    user_tags: dict[str, AddressTag] | None,
+) -> None:
+    st.subheader("時間軸／資金流速時序圖（Timeline / Burst Chart，UTC+8）")
+    gran_map: dict[str, TimelineGranularity] = {
+        "自動依時間跨度選擇": "auto",
+        "每 15 分鐘": "15m",
+        "每小時": "1h",
+        "每日": "1d",
+    }
+    assets = list_case_assets(bundle)
+    tc1, tc2 = st.columns(2)
+    with tc1:
+        gran_label = st.selectbox(
+            "時序統計區間粒度",
+            list(gran_map.keys()),
+            key=f"tl_gran_{bundle.case_id}",
+        )
+    with tc2:
+        focus_asset = st.selectbox(
+            "時段金額明細統計幣別",
+            assets if assets else ["-"],
+            key=f"tl_asset_{bundle.case_id}",
+        )
+
+    tl_view = build_timeline_view(
+        bundle,
+        granularity=gran_map.get(gran_label, "auto"),
+        focus_asset=focus_asset,
+    )
+    if tl_view.chart_rows:
+        st.caption(
+            f"目前採用：{tl_view.granularity_label} ｜ "
+            f"**最高密集爆發時段：{tl_view.peak_bucket}（單區間 {tl_view.peak_tx_count} 筆交易）**"
+        )
+        if tl_view.unconfirmed_count > 0:
+            st.caption(
+                f"註：另有 {tl_view.unconfirmed_count} 筆未確認交易尚無區塊時間，未納入時序柱狀圖。"
+            )
+        chart_df = pd.DataFrame(list(tl_view.chart_rows)).set_index("時段（UTC+8）")
+        st.bar_chart(chart_df)
+        st.dataframe(
+            pd.DataFrame(list(tl_view.table_rows)), use_container_width=True, hide_index=True
+        )
+    else:
+        st.info("本案交易尚無已確認區塊時間可供繪製時間軸柱狀圖。")
+
+    st.divider()
+    st.subheader("資金比例追蹤（按金額比例法 Proportional / Haircut，純 Decimal 計算）")
+    st.caption(
+        "計算各上下游對手佔目標地址轉入／轉出總池之精確比例；"
+        "比特幣採 UTXO 輸入輸出金額比例推導（非一對一直接邊）。"
+    )
+    if forensics.inbound_shares:
+        st.write("**上游資金來源比例佔比（Inbound Share %）**")
+        st.dataframe(
+            pd.DataFrame(build_flow_share_rows(forensics.inbound_shares, user_tags=user_tags)),
+            use_container_width=True,
+            hide_index=True,
+        )
+    else:
+        st.caption("本查詢範圍內無非自身之上游轉入紀錄。")
+
+    if forensics.outbound_shares:
+        st.write("**下游資金去向比例佔比（Outbound Share %）**")
+        st.dataframe(
+            pd.DataFrame(build_flow_share_rows(forensics.outbound_shares, user_tags=user_tags)),
+            use_container_width=True,
+            hide_index=True,
+        )
+    else:
+        st.caption("本查詢範圍內無非自身之下游轉出紀錄。")
+
+    if forensics.downstream_2hop_shares:
+        st.write("**二跳下游比例延伸追蹤（2-Hop Proportional Exposure）**")
+        st.dataframe(
+            pd.DataFrame(
+                build_flow_share_rows(
+                    forensics.downstream_2hop_shares,
+                    user_tags=user_tags,
+                    include_via=True,
+                )
+            ),
+            use_container_width=True,
+            hide_index=True,
+        )
+
+    st.divider()
+    st.subheader("BTC 多輸入同源啟發式聚類（Common-Input-Ownership，排除疑似 CoinJoin）")
+    if bundle.chain == Chain.BITCOIN:
+        if forensics.btc_clusters:
+            st.caption(
+                "以下群組依多輸入共同簽章啟發式推導（PROVISIONAL），僅供複核參考，不代表真實身分認定："
+            )
+            st.dataframe(
+                pd.DataFrame(build_btc_cluster_rows(forensics.btc_clusters, user_tags=user_tags)),
+                use_container_width=True,
+                hide_index=True,
+            )
+        else:
+            st.info("本查詢範圍內未發現符合多輸入共同簽章啟發式之地址群組。")
+
+        if forensics.suspected_coinjoins:
+            st.warning(
+                f"偵測到 {len(forensics.suspected_coinjoins)} 筆疑似 CoinJoin 多方等額輸出交易，已自動排除於同源聚類外："
+            )
+            st.dataframe(
+                pd.DataFrame(build_coinjoin_rows(forensics.suspected_coinjoins)),
+                use_container_width=True,
+                hide_index=True,
+            )
+    else:
+        st.caption(
+            "註：Ethereum 為帳號模型（Account Model），不適用比特幣 UTXO 多輸入同源啟發式聚類。"
+        )
+
+
+def _render_filtered_transactions_tab(
+    bundle: CaseBundle,
+    forensics: ForensicsAnalysis,
+    *,
+    user_tags: dict[str, AddressTag] | None,
+) -> None:
+    st.subheader("多維度交易過濾與佐證明細（UTC+8）")
+    all_assets = list_case_assets(bundle)
+    dir_map: dict[str, DirectionFilter] = {
+        "全部方向": "all",
+        "僅轉入目標地址（Inbound）": "inbound",
+        "僅自目標地址轉出（Outbound）": "outbound",
+        "周邊對手互轉（Other Hop）": "other",
+    }
+
+    fc1, fc2, fc3, fc4 = st.columns([2.2, 1.8, 1.4, 2.0])
+    with fc1:
+        chosen_assets = st.multiselect(
+            "篩選幣別",
+            all_assets,
+            default=all_assets,
+            key=f"flt_assets_{bundle.case_id}",
+        )
+    with fc2:
+        dir_label = st.selectbox(
+            "交易方向",
+            list(dir_map.keys()),
+            key=f"flt_dir_{bundle.case_id}",
+        )
+    with fc3:
+        min_amt_raw = st.text_input(
+            "最低金額門檻",
+            value="0",
+            key=f"flt_min_amt_{bundle.case_id}",
+        )
+    with fc4:
+        hide_noisy = st.checkbox(
+            f"濾除零元／粉塵／疑似投毒（{len(forensics.noisy_tx_keys)} 筆）",
+            value=False,
+            key=f"flt_hide_noise_{bundle.case_id}",
+        )
+
+    try:
+        min_amt = parse_min_amount_input(min_amt_raw)
+    except ValueError as exc:
+        st.error(str(exc))
+        min_amt = Decimal(0)
+
+    filtered_txs = filter_case_transactions(
+        bundle,
+        selected_assets=chosen_assets,
+        direction=dir_map.get(dir_label, "all"),
+        min_amount=min_amt,
+        hide_noisy=hide_noisy,
+        noisy_tx_keys=forensics.noisy_tx_keys,
+    )
+    if len(filtered_txs) != len(bundle.transactions):
+        st.info(
+            f"目前依篩選條件顯示 **{len(filtered_txs)} / {len(bundle.transactions)}** 筆交易"
+            "（註：案件整體風險分數與 STR 初審草稿仍涵蓋未過濾之全數交易）。"
+        )
+    filtered_bundle = bundle.model_copy(update={"transactions": filtered_txs})
+    tx_rows = build_transactions_rows(filtered_bundle, user_tags=user_tags)
+    if tx_rows:
+        st.dataframe(pd.DataFrame(tx_rows), use_container_width=True, hide_index=True)
+    else:
+        st.info("符合目前過濾條件之交易為 0 筆，請放寬篩選條件。")
+
+
+def _render_case_qa_tab(
+    result: PipelineResult,
+    forensics: ForensicsAnalysis,
+    *,
+    base_cfg: AppConfig | None,
+    llm_provider: str,
+    llm_api_key: str,
+    llm_model: str,
+) -> None:
+    if result.bundle is None or base_cfg is None:
+        return
+    case_id = result.bundle.case_id
+    st.subheader("互動式案件統計追問（確定性程式計算 ＋ 證據核對閘門）")
+    st.caption(
+        "所有加總金額、對手比例與密集時段皆由確定性程式精確算出（無啟用 LLM 時亦可完整查詢）；"
+        "若啟用 LLM 輔助敘述，其輸出必經逐筆 TxHash 證據核對後才顯示。"
+    )
+
+    triggered_question: str | None = None
+    p_cols = st.columns(2)
+    for idx, preset_q in enumerate(PRESET_QA_QUESTIONS):
+        with p_cols[idx % 2]:
+            if st.button(preset_q, use_container_width=True, key=f"qa_preset_{case_id}_{idx}"):
+                triggered_question = preset_q
+
+    custom_q = st.text_input(
+        "或輸入自訂案件問題",
+        placeholder="例：列出本案前五大轉出對手與單筆最大交易",
+        key=f"qa_custom_input_{case_id}",
+    )
+    if st.button("執行案件追問", type="primary", key=f"qa_submit_btn_{case_id}"):
+        triggered_question = custom_q
+
+    if triggered_question is not None:
+        try:
+            eff_provider = (
+                llm_provider if (llm_provider != "none" and llm_api_key.strip()) else "none"
+            )
+            runtime_cfg = load_config(
+                env=build_ui_env(
+                    base_cfg=base_cfg,
+                    etherscan_api_key="",
+                    llm_provider=eff_provider,
+                    llm_api_key=llm_api_key if eff_provider != "none" else "",
+                    llm_model=llm_model if eff_provider != "none" else "",
+                )
+            )
+            with st.spinner("正在計算確定性統計並核對案件證據..."):
+                qa_resp = answer_case_question(
+                    triggered_question,
+                    result,
+                    forensics,
+                    runtime_cfg,
+                )
+            qa_map = dict(st.session_state.get("qa_history_by_case", {}))
+            existing_list = list(qa_map.get(case_id, []))
+            existing_list.insert(0, qa_resp)
+            qa_map[case_id] = existing_list[:8]
+            st.session_state["qa_history_by_case"] = qa_map
+        except (ConfigError, ValueError) as exc:
+            st.error(f"案件追問無法執行：{exc}")
+
+    qa_store = st.session_state.get("qa_history_by_case", {})
+    case_qa_list = qa_store.get(case_id, []) if isinstance(qa_store, dict) else []
+    for item in case_qa_list:
+        if not isinstance(item, CaseQAResponse):
+            continue
+        st.divider()
+        st.write(f"**問題：{item.question}**")
+        st.info(f"[確定性程式統計] {item.deterministic_summary_zh}")
+        if item.stats_rows:
+            st.dataframe(
+                pd.DataFrame(list(item.stats_rows)), use_container_width=True, hide_index=True
+            )
+        st.caption(item.llm_status_zh)
+        if item.verified_llm_answer_zh:
+            st.success(f"[已核對 AI 輔助說明] {item.verified_llm_answer_zh}")
+            if item.verified_tx_hashes:
+                st.caption(f"核對通過之佐證 TxHash：{', '.join(item.verified_tx_hashes)}")
+        elif item.needs_human_review:
+            st.warning(item.llm_status_zh)
+
+
+def _render_evidence_pack_tab(
+    result: PipelineResult,
+    forensics: ForensicsAnalysis,
+    *,
+    user_tags: dict[str, AddressTag] | None,
+) -> None:
+    st.subheader("STR 初審草稿 PDF 與標準化數位證據包（供人工複核與呈報附卷）")
+    st.caption(
+        "本系統不自動核定、不自動送件；提供欄位對照之初審草稿 PDF、Excel 相容 UTF-8 BOM CSV 明細表，"
+        "以及符合數位證物同一性精神之 SHA-256 雜湊校驗清單。"
+    )
+    if result.report_pdf_path and Path(result.report_pdf_path).is_file():
+        pdf_bytes = Path(result.report_pdf_path).read_bytes()
+        st.download_button(
+            label="下載 STR 初審草稿 PDF",
+            data=pdf_bytes,
+            file_name=Path(result.report_pdf_path).name,
+            mime="application/pdf",
+        )
+    else:
+        st.warning("PDF 初審草稿不可用，請確認系統是否已安裝 WeasyPrint 所需 Pango 函式庫。")
+
+    pkg = build_evidence_package(result, forensics, user_tags=user_tags)
+    st.divider()
+    st.subheader("標準化數位證據附表與 SHA-256 證物校驗清單")
+    dc1, dc2, dc3, dc4 = st.columns(4)
+    with dc1:
+        st.download_button(
+            label="下載交易佐證明細 CSV",
+            data=pkg.transactions_csv_bytes,
+            file_name=pkg.transactions_csv_name,
+            mime="text/csv",
+        )
+    with dc2:
+        st.download_button(
+            label="下載態樣與鑑識警示 CSV",
+            data=pkg.alerts_csv_bytes,
+            file_name=pkg.alerts_csv_name,
+            mime="text/csv",
+        )
+    with dc3:
+        st.download_button(
+            label="下載 SHA-256 校驗清單 (.txt)",
+            data=pkg.manifest_txt_bytes,
+            file_name=pkg.manifest_txt_name,
+            mime="text/plain",
+        )
+    with dc4:
+        st.download_button(
+            label="一鍵下載完整數位證據包 (.zip)",
+            data=pkg.zip_bytes,
+            file_name=pkg.zip_name,
+            mime="application/zip",
+        )
+
+    st.dataframe(
+        pd.DataFrame(build_digest_rows(pkg.digests)),
+        use_container_width=True,
+        hide_index=True,
+    )
+    with st.expander("檢視 SHA-256 數位證物校驗清單原文"):
+        st.code(pkg.manifest_txt, language=None)
+
+
 def _render_result(
     result: PipelineResult,
     *,
     base_cfg: AppConfig | None = None,
     llm_provider: str = "none",
     llm_api_key: str = "",
+    llm_model: str = "",
     user_tags: dict[str, AddressTag] | None = None,
 ) -> None:
     _render_navigation_bar(user_tags=user_tags)
@@ -458,6 +920,9 @@ def _render_result(
         st.warning("未取得案件交易資料。")
         return
 
+    data_dir = base_cfg.data_dir if base_cfg is not None else None
+    forensics = analyze_case_forensics(bundle, data_dir=data_dir)
+
     cov = format_coverage_summary(bundle)
     col1, col2, col3, col4 = st.columns(4)
     col1.metric("規則引擎風險分數", f"{result.risk_score or 0} / 100")
@@ -472,8 +937,15 @@ def _render_result(
     for note in cov.notes:
         st.caption(f"涵蓋備註：{note}")
 
-    tab_findings, tab_graph, tab_txs, tab_pdf = st.tabs(
-        ["異常態樣與輔助說明", "資金流向圖譜", "交易佐證明細", "STR 初審草稿 PDF"]
+    tab_findings, tab_graph, tab_timeline, tab_txs, tab_qa, tab_pdf = st.tabs(
+        [
+            "異常態樣與制裁投毒",
+            "資金流向圖譜",
+            "時序流速與比例聚類",
+            "交易明細與多維過濾",
+            "案件統計追問（Q&A）",
+            "STR 草稿與數位證據包",
+        ]
     )
 
     with tab_findings:
@@ -484,6 +956,14 @@ def _render_result(
         else:
             st.info("依目前設定之確定性規則，本查詢範圍內未觸發異常態樣。")
 
+        _render_watchlist_and_poison_section(
+            bundle,
+            forensics,
+            data_dir=data_dir,
+            user_tags=user_tags,
+        )
+
+        st.divider()
         st.subheader("LLM 輔助解釋（經確定性證據核對閘門）")
         llm_view = build_llm_display_sections(result)
         st.caption(llm_view.status_text)
@@ -594,30 +1074,27 @@ def _render_result(
                         _open_address_detail_dialog(
                             chosen_detail,
                             bundle.chain,
-                            data_dir=base_cfg.data_dir if base_cfg is not None else None,
+                            data_dir=data_dir,
                         )
 
+    with tab_timeline:
+        _render_timeline_and_exposure_tab(bundle, forensics, user_tags=user_tags)
+
     with tab_txs:
-        st.subheader("正規化交易佐證明細（UTC+8）")
-        tx_rows = build_transactions_rows(bundle, user_tags=user_tags)
-        if tx_rows:
-            st.dataframe(pd.DataFrame(tx_rows), use_container_width=True, hide_index=True)
-        else:
-            st.info("本查詢範圍內無交易紀錄。")
+        _render_filtered_transactions_tab(bundle, forensics, user_tags=user_tags)
+
+    with tab_qa:
+        _render_case_qa_tab(
+            result,
+            forensics,
+            base_cfg=base_cfg,
+            llm_provider=llm_provider,
+            llm_api_key=llm_api_key,
+            llm_model=llm_model,
+        )
 
     with tab_pdf:
-        st.subheader("STR 初審草稿 PDF（供人工複核下載）")
-        st.caption("本系統不自動核定、不自動送件，僅產出欄位對照之初審草稿供專責人員複核。")
-        if result.report_pdf_path and Path(result.report_pdf_path).is_file():
-            pdf_bytes = Path(result.report_pdf_path).read_bytes()
-            st.download_button(
-                label="下載 STR 初審草稿 PDF",
-                data=pdf_bytes,
-                file_name=Path(result.report_pdf_path).name,
-                mime="application/pdf",
-            )
-        else:
-            st.warning("PDF 初審草稿不可用，請確認系統是否已安裝 WeasyPrint 所需 Pango 函式庫。")
+        _render_evidence_pack_tab(result, forensics, user_tags=user_tags)
 
     st.divider()
     if bundle.chain == Chain.ETHEREUM:
@@ -625,7 +1102,7 @@ def _render_result(
     st.caption(FIXED_FOOTER_DISCLAIMER)
 
 
-def _render_sidebar(base_cfg: AppConfig) -> tuple[str, str, dict[str, AddressTag]]:
+def _render_sidebar(base_cfg: AppConfig) -> tuple[str, str, str, dict[str, AddressTag]]:
     pending_sync_addr = st.session_state.pop("pending_sync_address", None)
     pending_sync_chain = st.session_state.pop("pending_sync_chain", None)
     if isinstance(pending_sync_addr, str) and pending_sync_addr.strip():
@@ -834,7 +1311,7 @@ def _render_sidebar(base_cfg: AppConfig) -> tuple[str, str, dict[str, AddressTag
         st.caption(f"LLM 模式：{llm_provider}")
         st.caption(FIXED_FOOTER_DISCLAIMER)
 
-    return llm_provider, llm_api_key, user_tags
+    return llm_provider, llm_api_key, llm_model, user_tags
 
 
 def main() -> None:
@@ -850,7 +1327,7 @@ def main() -> None:
         st.caption(FIXED_FOOTER_DISCLAIMER)
         return
 
-    llm_provider, llm_api_key, user_tags = _render_sidebar(base_cfg)
+    llm_provider, llm_api_key, llm_model, user_tags = _render_sidebar(base_cfg)
 
     current_result = st.session_state.get("pipeline_result")
     if isinstance(current_result, PipelineResult):
@@ -859,6 +1336,7 @@ def main() -> None:
             base_cfg=base_cfg,
             llm_provider=llm_provider,
             llm_api_key=llm_api_key,
+            llm_model=llm_model,
             user_tags=user_tags,
         )
     else:
