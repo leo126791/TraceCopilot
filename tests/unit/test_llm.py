@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -375,7 +376,7 @@ class _RecordedSDKCall:
 
 
 class _FakeGeminiSDK:
-    def __init__(self, responses: list[str | Exception]) -> None:
+    def __init__(self, responses: Sequence[str | Exception]) -> None:
         self._responses = list(responses)
         self.calls: list[_RecordedSDKCall] = []
         self.models = self
@@ -392,7 +393,7 @@ class _FakeGeminiSDK:
 
 
 class _FakeOpenAISDK:
-    def __init__(self, responses: list[str | Exception]) -> None:
+    def __init__(self, responses: Sequence[str | Exception | None]) -> None:
         self._responses = list(responses)
         self.calls: list[_RecordedSDKCall] = []
         self.chat = SimpleNamespace(completions=self)
@@ -445,7 +446,7 @@ def test_provider_adapters_conformance_with_fake_sdks() -> None:
         assert len(sdk.calls) == 2
 
     # Empty/None text from SDK counts as invalid output and raises LLMOutputInvalid.
-    empty_openai_sdk = _FakeOpenAISDK([None, None])  # type: ignore[list-item]
+    empty_openai_sdk = _FakeOpenAISDK([None, None])
     empty_openai = OpenAILLMClient(
         model="openai-verified-test",
         sdk_client=empty_openai_sdk,

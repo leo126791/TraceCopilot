@@ -1,5 +1,5 @@
 # TraceCopilot canonical commands. `make verify` is the definition of "done" (see SKILL.md section 3).
-PY := uv run
+PY := uv run --frozen --all-extras
 
 .PHONY: setup lint format typecheck layers contracts secrets test test-golden live-smoke verify run
 
