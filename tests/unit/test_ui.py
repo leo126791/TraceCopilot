@@ -176,6 +176,12 @@ class _FakeColumn:
     def __init__(self, metrics: list[tuple[str, Any]]) -> None:
         self._metrics = metrics
 
+    def __enter__(self) -> _FakeColumn:
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        return None
+
     def metric(self, label: str, value: Any) -> None:
         self._metrics.append((label, value))
 
@@ -280,7 +286,8 @@ class _FakeStreamlit:
     def spinner(self, _text: str) -> _DummyContext:
         return _DummyContext()
 
-    def columns(self, count: int) -> list[_FakeColumn]:
+    def columns(self, spec: int | list[int | float]) -> list[_FakeColumn]:
+        count = spec if isinstance(spec, int) else len(spec)
         return [_FakeColumn(self.metrics) for _ in range(count)]
 
     def tabs(self, labels: list[str]) -> list[_DummyContext]:
@@ -310,7 +317,9 @@ class _FakeStreamlit:
     def slider(self, _label: str, **_kwargs: Any) -> int:
         return int(_kwargs.get("value", 50))
 
-    def button(self, label: str, **_kwargs: Any) -> bool:
+    def button(self, label: str, **kwargs: Any) -> bool:
+        if kwargs.get("disabled"):
+            return False
         return label in self._clicked
 
     def dataframe(self, data: Any, **kwargs: Any) -> Any:
@@ -840,3 +849,86 @@ def test_pipeline_and_ui_semantic_retrieval_flow(
         llm_model="Furen-omni",
     )
     assert env_with_model["LLM_MODEL"] == "Furen-omni"
+
+
+def test_navigation_history_back_forward_and_breadcrumb(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tracecopilot.ui import format_nav_breadcrumb
+
+    res_a = _sample_evm_result()
+    assert res_a.bundle is not None
+    res_b = res_a.model_copy(
+        update={
+            "bundle": res_a.bundle.model_copy(
+                update={"case_id": "case-b", "target_address": PEER_ETH}
+            )
+        }
+    )
+    res_failed = PipelineResult(status="failed", warnings=["API error"])
+
+    # Pure breadcrumb formatting (empty, 3-step with failure, long >6 window).
+    assert format_nav_breadcrumb([], 0) == ""
+    crumb_3 = format_nav_breadcrumb([res_a, res_b, res_failed], 1)
+    assert "第 2 / 3 頁" in crumb_3
+    assert "【0x222222...222222】" in crumb_3
+    assert "查詢失敗" in crumb_3
+    crumb_long = format_nav_breadcrumb([res_a] * 8, 4)
+    assert "第 5 / 8 頁" in crumb_long
+    assert "..." in crumb_long
+
+    # End-to-end Back / Forward session flow (0 extra API calls on navigation!).
+    cfg = AppConfig(
+        data_sources=DataSourceConfig(),
+        llm=LLMConfig(provider="none"),
+        rules=RuleConfig(),
+        data_dir=tmp_path,
+    )
+    fake_st = _FakeStreamlit()
+    fake_st.session_state["nav_history"] = [res_a, res_b, res_failed]
+    fake_st.session_state["nav_index"] = 2
+    fake_st.session_state["pipeline_result"] = res_failed
+
+    monkeypatch.setattr(ui_app, "st", fake_st)
+    monkeypatch.setattr(ui_app, "load_base_config", lambda: cfg)
+
+    # 1. From failed page (index 2), click "← 回到上一頁" -> restores res_b (index 1) + queues sidebar sync.
+    fake_st._clicked = {"← 回到上一頁"}
+    ui_app.main()
+    assert fake_st.session_state["nav_index"] == 1
+    assert fake_st.session_state["pipeline_result"] == res_b
+    assert fake_st.session_state["pending_sync_address"] == PEER_ETH
+    assert fake_st.rerun_count == 1
+
+    # 2. Next run applies pending_sync_address into sidebar input; clicking Back again goes to res_a (index 0).
+    ui_app.main()
+    assert fake_st.session_state["target_address_input"] == PEER_ETH
+    assert fake_st.session_state["nav_index"] == 0
+    assert fake_st.session_state["pipeline_result"] == res_a
+    assert fake_st.rerun_count == 2
+
+    # 3. On page 0, Back button is disabled (does not decrement or rerun).
+    ui_app.main()
+    assert fake_st.session_state["nav_index"] == 0
+    assert fake_st.rerun_count == 2
+
+    # 4. Click "前進下一頁 →" -> restores res_b (index 1).
+    fake_st._clicked = {"前進下一頁 →"}
+    ui_app.main()
+    assert fake_st.session_state["nav_index"] == 1
+    assert fake_st.session_state["pipeline_result"] == res_b
+    assert fake_st.rerun_count == 3
+
+    # 5. Pushing a brand-new result from index 1 truncates the old forward tail (res_failed).
+    res_d = res_a.model_copy(
+        update={
+            "bundle": res_a.bundle.model_copy(
+                update={"case_id": "case-d", "target_address": "0x" + "3" * 40}
+            )
+        }
+    )
+    ui_app._push_navigation_result(res_d)
+    assert len(fake_st.session_state["nav_history"]) == 3
+    assert fake_st.session_state["nav_history"][-1] == res_d
+    assert fake_st.session_state["nav_index"] == 2

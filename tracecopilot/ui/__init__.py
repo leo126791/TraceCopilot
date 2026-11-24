@@ -20,6 +20,7 @@ from tracecopilot.ui.viewmodels import (
     build_transactions_rows,
     build_ui_env,
     format_coverage_summary,
+    format_nav_breadcrumb,
     format_time_taipei,
     inject_graph_node_inspector,
 )
@@ -44,6 +45,7 @@ __all__ = [
     "build_transactions_rows",
     "build_ui_env",
     "format_coverage_summary",
+    "format_nav_breadcrumb",
     "format_time_taipei",
     "inject_graph_node_inspector",
 ]

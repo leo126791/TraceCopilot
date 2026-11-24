@@ -37,6 +37,7 @@ from tracecopilot.ui.viewmodels import (
     build_transactions_rows,
     build_ui_env,
     format_coverage_summary,
+    format_nav_breadcrumb,
     inject_graph_node_inspector,
 )
 
@@ -121,6 +122,113 @@ def _open_address_detail_dialog(detail: NodeDetailView, chain: Chain) -> None:
     _dialog()
 
 
+def _ensure_nav_history() -> tuple[list[PipelineResult], int]:
+    raw_history = st.session_state.get("nav_history")
+    history: list[PipelineResult] = (
+        [r for r in raw_history if isinstance(r, PipelineResult)]
+        if isinstance(raw_history, list)
+        else []
+    )
+    raw_idx = st.session_state.get("nav_index", len(history) - 1)
+    idx = raw_idx if isinstance(raw_idx, int) else len(history) - 1
+    current = st.session_state.get("pipeline_result")
+    if not history and isinstance(current, PipelineResult):
+        history = [current]
+        idx = 0
+    idx = max(0, min(idx, len(history) - 1)) if history else -1
+    st.session_state["nav_history"] = history
+    st.session_state["nav_index"] = idx
+    return history, idx
+
+
+def _sync_investigated_history(history: list[PipelineResult], current_idx: int) -> None:
+    """Maintain ``investigated_history`` with previously visited target addresses."""
+    existing = [
+        addr for addr in st.session_state.get("investigated_history", []) if isinstance(addr, str)
+    ]
+    seen = {a.lower() for a in existing}
+    current_bundle = history[current_idx].bundle if 0 <= current_idx < len(history) else None
+    current_addr = current_bundle.target_address.lower() if current_bundle is not None else ""
+    for idx, res in enumerate(history):
+        if idx == current_idx or res.bundle is None:
+            continue
+        addr = res.bundle.target_address
+        if addr and addr.lower() != current_addr and addr.lower() not in seen:
+            existing.append(addr)
+            seen.add(addr.lower())
+    st.session_state["investigated_history"] = existing
+
+
+def _push_navigation_result(next_result: PipelineResult) -> None:
+    """Push ``next_result`` onto the Back/Forward stack and update ``investigated_history``."""
+    _record_previous_target(next_result)
+    history, idx = _ensure_nav_history()
+    if idx >= 0:
+        history = history[: idx + 1]
+    if history:
+        top = history[-1]
+        same_case = (
+            top.bundle is not None
+            and next_result.bundle is not None
+            and top.bundle.case_id == next_result.bundle.case_id
+            and top.bundle.target_address.lower() == next_result.bundle.target_address.lower()
+        )
+        if same_case:
+            history[-1] = next_result
+        else:
+            history.append(next_result)
+    else:
+        history.append(next_result)
+    new_idx = len(history) - 1
+    st.session_state["nav_history"] = history
+    st.session_state["nav_index"] = new_idx
+    st.session_state["pipeline_result"] = next_result
+    _sync_investigated_history(history, new_idx)
+
+
+def _navigate_history(step: int) -> None:
+    """Move ``step`` pages (-1 back / +1 forward) instantly without re-calling APIs."""
+    history, idx = _ensure_nav_history()
+    target_idx = idx + step
+    if not (0 <= target_idx < len(history)):
+        return
+    target_res = history[target_idx]
+    st.session_state["nav_index"] = target_idx
+    st.session_state["pipeline_result"] = target_res
+    _sync_investigated_history(history, target_idx)
+    if target_res.bundle is not None:
+        st.session_state["pending_sync_address"] = target_res.bundle.target_address
+        st.session_state["pending_sync_chain"] = target_res.bundle.chain
+    st.rerun()
+
+
+def _render_navigation_bar() -> None:
+    history, idx = _ensure_nav_history()
+    if not history:
+        return
+    can_back = idx > 0
+    can_forward = idx < len(history) - 1
+    c_back, c_fwd, c_trail = st.columns([1.3, 1.3, 5.4])
+    with c_back:
+        if st.button(
+            "← 回到上一頁",
+            disabled=not can_back,
+            use_container_width=True,
+            key="nav_back_btn",
+        ):
+            _navigate_history(-1)
+    with c_fwd:
+        if st.button(
+            "前進下一頁 →",
+            disabled=not can_forward,
+            use_container_width=True,
+            key="nav_forward_btn",
+        ):
+            _navigate_history(1)
+    with c_trail:
+        st.caption(format_nav_breadcrumb(history, idx))
+
+
 def _record_previous_target(next_result: PipelineResult) -> None:
     """Append the outgoing target address to ``investigated_history`` when hopping cases."""
     prev = st.session_state.get("pipeline_result")
@@ -196,8 +304,7 @@ def _execute_investigation(
                 runtime_cfg,
                 limit=limit,
             )
-    _record_previous_target(new_result)
-    st.session_state["pipeline_result"] = new_result
+    _push_navigation_result(new_result)
 
 
 def _render_semantic_retrieval_section(
@@ -276,6 +383,8 @@ def _render_result(
     llm_provider: str = "none",
     llm_api_key: str = "",
 ) -> None:
+    _render_navigation_bar()
+
     if result.status == "failed":
         st.error("本次查詢無法完成，請檢視下列錯誤說明：")
         for warn in result.warnings:
@@ -438,6 +547,13 @@ def _render_result(
 
 
 def _render_sidebar(base_cfg: AppConfig) -> tuple[str, str]:
+    pending_sync_addr = st.session_state.pop("pending_sync_address", None)
+    pending_sync_chain = st.session_state.pop("pending_sync_chain", None)
+    if isinstance(pending_sync_addr, str) and pending_sync_addr.strip():
+        st.session_state["target_address_input"] = pending_sync_addr.strip()
+    if isinstance(pending_sync_chain, Chain):
+        st.session_state["selected_chain_label"] = _CHAIN_LABELS[pending_sync_chain]
+
     pending_addr = st.session_state.pop("pending_investigate_address", None)
     pending_chain = st.session_state.pop("pending_investigate_chain", None)
     if isinstance(pending_addr, str) and pending_addr.strip():
@@ -532,8 +648,7 @@ def _render_sidebar(base_cfg: AppConfig) -> tuple[str, str]:
             selected_name = st.selectbox("選擇本機案件 JSON", list(path_by_name.keys()))
             if st.button("載入本機案件"):
                 loaded = load_case_result(path_by_name[selected_name])
-                _record_previous_target(loaded)
-                st.session_state["pipeline_result"] = loaded
+                _push_navigation_result(loaded)
         else:
             st.caption("尚無已保存之本機案件紀錄。")
 

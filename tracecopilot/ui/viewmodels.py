@@ -272,6 +272,32 @@ def build_retrieval_rows(matches: Sequence[RetrievedMatch]) -> list[dict[str, st
     return rows
 
 
+def format_nav_breadcrumb(results: Sequence[PipelineResult], current_index: int) -> str:
+    """Format a compact navigation breadcrumb trail for Back/Forward history."""
+    total = len(results)
+    if total == 0:
+        return ""
+    clamped = max(0, min(current_index, total - 1))
+    labels: list[str] = []
+    for idx, res in enumerate(results):
+        if res.bundle is not None:
+            addr = res.bundle.target_address
+            short = f"{addr[:8]}...{addr[-6:]}" if len(addr) > 16 else addr
+        else:
+            short = "查詢失敗"
+        labels.append(f"【{short}】" if idx == clamped else short)
+    # Keep recent window around current_index if history grows very long
+    if len(labels) > 6:
+        start = max(0, min(clamped - 2, len(labels) - 6))
+        visible = labels[start : start + 6]
+        prefix = "... → " if start > 0 else ""
+        suffix = " → ..." if start + 6 < len(labels) else ""
+        trail = f"{prefix}{' → '.join(visible)}{suffix}"
+    else:
+        trail = " → ".join(labels)
+    return f"瀏覽歷程（第 {clamped + 1} / {total} 頁）：{trail}"
+
+
 def build_ui_env(
     *,
     base_cfg: AppConfig,
