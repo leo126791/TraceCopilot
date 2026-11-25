@@ -16,6 +16,8 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from tracecopilot.ingest import InvalidAddressError, normalize_eth_address, validate_btc_address
+
 _LOGGER = logging.getLogger(__name__)
 _TAGS_FILENAME = "address_tags.json"
 _CTRL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]+")
@@ -42,11 +44,31 @@ class AddressTag(BaseModel):
 
 
 def normalize_tag_key(address: str) -> str:
-    """Normalize EVM addresses to lowercase while preserving case-sensitive BTC addresses."""
+    """Normalize EVM/Bech32 addresses to lowercase while preserving Base58 BTC case."""
     stripped = address.strip()
-    if stripped.startswith(("0x", "0X")):
+    if stripped.lower().startswith(("0x", "bc1")):
         return stripped.lower()
     return stripped
+
+
+def _validate_mvp_address(address: str) -> str:
+    """Validate ``address`` as a canonical Ethereum or Bitcoin mainnet address."""
+    stripped = address.strip()
+    if not stripped:
+        msg = "請提供有效的鏈上地址再新增標籤。"
+        raise ValueError(msg)
+    if stripped.startswith(("0x", "0X")):
+        candidate = "0x" + stripped[2:]
+        try:
+            return normalize_eth_address(candidate)
+        except InvalidAddressError as exc:
+            msg = f"請提供有效的鏈上地址（Ethereum 地址格式錯誤：{address!r}）。"
+            raise ValueError(msg) from exc
+    try:
+        return validate_btc_address(stripped)
+    except InvalidAddressError as exc:
+        msg = f"請提供有效的鏈上地址（僅支援合法 Ethereum 或 Bitcoin 主網地址：{address!r}）。"
+        raise ValueError(msg) from exc
 
 
 def _clean_text(raw: str, *, max_len: int) -> str:
@@ -82,7 +104,7 @@ def load_address_tags(data_dir: Path) -> dict[str, AddressTag]:
         return {}
     try:
         raw = json.loads(target.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         _LOGGER.warning(
             "Unable to read %s (%s); returning empty tag map.", target, type(exc).__name__
         )
@@ -97,11 +119,10 @@ def load_address_tags(data_dir: Path) -> dict[str, AddressTag]:
             continue
         try:
             tag = AddressTag.model_validate(raw_entry)
-        except ValidationError:
+            canonical_key = _validate_mvp_address(tag.address)
+        except (ValidationError, ValueError):
             continue
-        key = normalize_tag_key(tag.address)
-        if key:
-            loaded[key] = tag
+        loaded[canonical_key] = tag.model_copy(update={"address": canonical_key})
     return loaded
 
 
@@ -114,10 +135,7 @@ def upsert_address_tag(
     note: str = "",
 ) -> AddressTag:
     """Create or update a local analyst-authored tag for ``address``."""
-    key = normalize_tag_key(address)
-    if not key:
-        msg = "請提供有效的鏈上地址再新增標籤。"
-        raise ValueError(msg)
+    key = _validate_mvp_address(address)
     clean_label = _clean_text(label, max_len=60)
     if not clean_label:
         msg = "標籤名稱不可為空白。"

@@ -303,6 +303,8 @@ def cosine_similarity(vec_a: Sequence[float], vec_b: Sequence[float]) -> float:
     """Compute bounded cosine similarity ``[-1.0, 1.0]`` using pure Python stdlib."""
     if not vec_a or len(vec_a) != len(vec_b):
         return 0.0
+    if not (all(math.isfinite(x) for x in vec_a) and all(math.isfinite(x) for x in vec_b)):
+        return 0.0
     dot = sum(a * b for a, b in zip(vec_a, vec_b, strict=True))
     norm_a = math.sqrt(sum(a * a for a in vec_a))
     norm_b = math.sqrt(sum(b * b for b in vec_b))
@@ -409,14 +411,14 @@ def _rank_group(
     timeout_s: float,
     warnings: list[str],
 ) -> tuple[tuple[RetrievedMatch, ...], bool]:
-    if not docs:
+    if not docs or len(doc_vecs) < len(docs):
         return (), False
     scored_emb = [(idx, cosine_similarity(query_vec, doc_vecs[idx])) for idx in range(len(docs))]
     scored_emb.sort(key=lambda pair: pair[1], reverse=True)
-    shortlist = scored_emb[: max(candidate_k, top_n)]
+    shortlist = scored_emb[: max(candidate_k, max(0, top_n))]
 
     used_reranker = False
-    if client.reranker_model:
+    if client.reranker_model and top_n > 0:
         candidate_texts = [f"{docs[idx].title}：{docs[idx].summary}" for idx, _s in shortlist]
         try:
             reranked = client.rerank(
@@ -425,10 +427,15 @@ def _rank_group(
                 top_n=top_n,
                 timeout_s=timeout_s,
             )
-            if reranked:
+            valid_reranked = [
+                (local_idx, r_score)
+                for local_idx, r_score in reranked
+                if isinstance(local_idx, int) and 0 <= local_idx < len(shortlist)
+            ]
+            if valid_reranked:
                 used_reranker = True
                 matches: list[RetrievedMatch] = []
-                for local_idx, r_score in reranked:
+                for local_idx, r_score in valid_reranked[:top_n]:
                     orig_idx, emb_score = shortlist[local_idx]
                     matches.append(
                         RetrievedMatch(
@@ -438,12 +445,14 @@ def _rank_group(
                         )
                     )
                 return tuple(matches), used_reranker
-        except LLMUnavailable as exc:
-            warnings.append(f"Reranker 暫時不可用，已自動降級為純向量餘弦排序（{exc}）。")
+        except Exception as exc:
+            warnings.append(
+                f"Reranker 暫時不可用，已自動降級為純向量餘弦排序（{type(exc).__name__}: {exc}）。"
+            )
 
     fallback = [
         RetrievedMatch(doc=docs[idx], embedding_score=emb_score, rerank_score=None)
-        for idx, emb_score in shortlist[:top_n]
+        for idx, emb_score in shortlist[: max(0, top_n)]
     ]
     return tuple(fallback), used_reranker
 
@@ -476,7 +485,22 @@ def retrieve_similar_context(
         )
 
     doc_texts = [f"{d.title}：{d.summary}" for d in all_docs]
-    vectors = client.embed_texts([query_text, *doc_texts], timeout_s=timeout_s)
+    expected_count = 1 + len(doc_texts)
+    try:
+        vectors = client.embed_texts([query_text, *doc_texts], timeout_s=timeout_s)
+    except LLMUnavailable:
+        raise
+    except Exception as exc:
+        msg = f"Embedding endpoint failed or timed out ({type(exc).__name__}: {exc})."
+        raise LLMUnavailable(msg) from exc
+
+    if len(vectors) != expected_count or any(not v for v in vectors):
+        msg = (
+            f"Invalid embedding response: expected {expected_count} non-empty vectors, "
+            f"got {len(vectors)}."
+        )
+        raise LLMUnavailable(msg)
+
     query_vec = vectors[0]
     aml_count = len(aml_docs)
     aml_vecs = vectors[1 : 1 + aml_count]

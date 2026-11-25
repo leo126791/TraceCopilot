@@ -10,6 +10,7 @@ import csv
 import hashlib
 import io
 import json
+import re
 import zipfile
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -23,7 +24,9 @@ from tracecopilot.llm import sanitize_token_text
 from tracecopilot.pipeline.tags import AddressTag, normalize_tag_key
 
 _TAIPEI_TZ = ZoneInfo("Asia/Taipei")
-_CSV_DANGEROUS_PREFIXES = ("=", "+", "@", "\t", "\r")
+_CSV_DANGEROUS_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+_CSV_FORMULA_LEAD_CHARS = ("=", "+", "-", "@")
+_NEWLINE_RE = re.compile(r"[\r\n]+")
 _DISCLAIMER = "內部輔助文書，非正式申報，須經專責人員複核"
 
 
@@ -55,10 +58,14 @@ class EvidencePackage:
 
 
 def _csv_safe(raw: str) -> str:
-    """Prevent spreadsheet formula execution when opening CSV in Excel/Calc."""
-    if raw.startswith(_CSV_DANGEROUS_PREFIXES):
-        return f"'{raw}"
-    return raw
+    """Strip embedded newlines and prevent spreadsheet formula execution in Excel/Calc."""
+    starts_dangerous = raw.startswith(_CSV_DANGEROUS_PREFIXES) or raw.lstrip(" \t\r\n").startswith(
+        _CSV_FORMULA_LEAD_CHARS
+    )
+    cleaned = _NEWLINE_RE.sub(" ", raw)
+    if starts_dangerous or cleaned.startswith(_CSV_DANGEROUS_PREFIXES):
+        return f"'{cleaned}"
+    return cleaned
 
 
 def _sha256_hex(data: bytes) -> str:
@@ -249,13 +256,27 @@ def _build_alerts_csv(
         )
 
     for alert in forensics.dust_poison_alerts:
+        safe_alert_sym = (
+            "BTC (sat)"
+            if alert.asset_symbol == "BTC (sat)"
+            else ("-" if alert.asset_symbol == "-" else sanitize_token_text(alert.asset_symbol))
+        )
+        secondary_val = (
+            alert.mimicked_address
+            if alert.mimicked_address
+            else (
+                alert.amount_display
+                if alert.asset_symbol in {"BTC (sat)", "-"}
+                else f"{alert.amount_display.split(' ')[0]} {safe_alert_sym}"
+            )
+        )
         writer.writerow(
             [
                 "dust_or_poison",
                 alert.alert_type,
                 "PROVISIONAL" if alert.provisional else "CONFIRMED",
                 _csv_safe(alert.suspect_address),
-                _csv_safe(alert.mimicked_address or alert.amount_display),
+                _csv_safe(secondary_val),
                 str(len(alert.tx_hashes)),
                 _csv_safe(", ".join(alert.tx_hashes[:10])),
                 _csv_safe(alert.summary_zh),
@@ -263,10 +284,15 @@ def _build_alerts_csv(
         )
 
     for share in [*forensics.inbound_shares[:10], *forensics.outbound_shares[:10]]:
+        safe_share_sym = (
+            share.asset_symbol
+            if share.asset_symbol == "BTC (sat)"
+            else sanitize_token_text(share.asset_symbol)
+        )
         writer.writerow(
             [
                 f"flow_share_{share.direction}",
-                _csv_safe(share.asset_symbol),
+                _csv_safe(safe_share_sym),
                 "DETERMINISTIC",
                 _csv_safe(share.counterparty),
                 _csv_safe(f"{share.share_pct}% ({share.amount} / {share.total_pool})"),

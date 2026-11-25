@@ -9,7 +9,9 @@ Pure deterministic module inside ``tracecopilot.detect``:
 
 from __future__ import annotations
 
+import re
 import tomllib
+import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
@@ -21,6 +23,14 @@ from tracecopilot.domain import BtcTransaction, CaseBundle, Chain, EvmTransfer
 
 DEFAULT_FORENSICS_TOML = Path("config/forensics.toml")
 DEFAULT_OFAC_TOML = Path("config/ofac_sdn.toml")
+_SAFE_SYMBOL_RE = re.compile(r"[A-Za-z0-9 ._\-]{1,32}")
+_INVALID_ASSET_PLACEHOLDER = "<invalid-token-name>"
+
+
+def _sanitize_symbol(raw: str) -> str:
+    normalized = unicodedata.normalize("NFKC", raw.strip())
+    return normalized if _SAFE_SYMBOL_RE.fullmatch(normalized) else _INVALID_ASSET_PLACEHOLDER
+
 
 PROPORTIONAL_EVM_METHOD = "按金額比例法（Proportional / Haircut，純 Decimal 計算）"
 PROPORTIONAL_BTC_METHOD = (
@@ -308,6 +318,7 @@ def detect_poisoning_and_dust(
                 if normalize_watchlist_key(tx.from_addr) == target_norm
                 else tx.from_addr
             )
+            safe_sym = _sanitize_symbol(tx.asset_symbol)
             if tx.amount == Decimal(0):
                 noisy_keys.add(key)
                 noisy_hashes.add(tx.tx_hash.lower())
@@ -317,11 +328,11 @@ def detect_poisoning_and_dust(
                         tx_hashes=(tx.tx_hash,),
                         suspect_address=counterparty,
                         mimicked_address=None,
-                        asset_symbol=tx.asset_symbol,
-                        amount_display=f"0 {tx.asset_symbol}",
+                        asset_symbol=safe_sym,
+                        amount_display=f"0 {safe_sym}",
                         provisional=thresholds.dust_provisional,
                         summary_zh=(
-                            f"偵測到金額為 0 之移轉事件（{tx.asset_symbol}），"
+                            f"偵測到金額為 0 之移轉事件（{safe_sym}），"
                             "常見於零元授權或地址投毒干擾雜訊，建議複核時留意。"
                         ),
                     )
@@ -335,11 +346,11 @@ def detect_poisoning_and_dust(
                         tx_hashes=(tx.tx_hash,),
                         suspect_address=counterparty,
                         mimicked_address=None,
-                        asset_symbol=tx.asset_symbol,
-                        amount_display=f"{tx.amount} {tx.asset_symbol}",
+                        asset_symbol=safe_sym,
+                        amount_display=f"{tx.amount} {safe_sym}",
                         provisional=thresholds.dust_provisional,
                         summary_zh=(
-                            f"偵測到極小額粉塵移轉（<= {thresholds.evm_dust_threshold} {tx.asset_symbol}），"
+                            f"偵測到極小額粉塵移轉（<= {thresholds.evm_dust_threshold} {safe_sym}），"
                             "可能為粉塵測試或廣告投毒雜訊（暫定閾值）。"
                         ),
                     )
@@ -462,7 +473,7 @@ def analyze_flow_exposure_and_clusters(
         for tx in bundle.transactions:
             if not isinstance(tx, EvmTransfer) or tx.amount <= Decimal(0):
                 continue
-            sym = tx.asset_symbol
+            sym = _sanitize_symbol(tx.asset_symbol)
             f_norm = normalize_watchlist_key(tx.from_addr)
             t_norm = normalize_watchlist_key(tx.to_addr) if tx.to_addr is not None else ""
 

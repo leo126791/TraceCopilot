@@ -24,6 +24,7 @@ from tracecopilot.detect import (
     run_forensics_analysis,
 )
 from tracecopilot.domain import CaseBundle, Chain
+from tracecopilot.ingest import InvalidAddressError, validate_address
 
 WATCHLIST_FILENAME = "custom_watchlist.json"
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]+")
@@ -45,7 +46,7 @@ def load_custom_watchlist(data_dir: Path) -> list[WatchlistEntry]:
         return []
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return []
     if not isinstance(raw, list):
         return []
@@ -58,9 +59,14 @@ def load_custom_watchlist(data_dir: Path) -> list[WatchlistEntry]:
         chain = str(item.get("chain", "")).strip().lower()
         if not addr or chain not in {"ethereum", "bitcoin"}:
             continue
+        candidate_addr = "0x" + addr[2:] if chain == "ethereum" and addr.startswith("0X") else addr
+        try:
+            canonical_addr = validate_address(Chain(chain), candidate_addr)
+        except InvalidAddressError:
+            continue
         entries.append(
             WatchlistEntry(
-                address=addr.lower() if chain == "ethereum" else addr,
+                address=canonical_addr,
                 chain=chain,
                 source_kind="local_custom",
                 program=_clean_text(str(item.get("program", "LOCAL-WATCHLIST")), 48)
@@ -119,10 +125,18 @@ def add_custom_watchlist_addresses(
     clean_prog = _clean_text(program, 48) or "LOCAL-WATCHLIST"
     clean_desc = _clean_text(designation, 120) or "本機人工匯入觀察地址（供專責人員複核）"
 
+    validated_addrs: list[str] = []
+    for tok in tokens:
+        candidate = "0x" + tok[2:] if chain == Chain.ETHEREUM and tok.startswith("0X") else tok
+        try:
+            validated_addrs.append(validate_address(chain, candidate))
+        except InvalidAddressError as exc:
+            msg = f"無效或不支援的 {chain.value} 主網地址格式：{tok!r}（僅支援合法 Ethereum 或 Bitcoin 主網地址）。"
+            raise ValueError(msg) from exc
+
     added = 0
     chain_str = chain.value
-    for tok in tokens:
-        norm_addr = tok.lower() if chain == Chain.ETHEREUM else tok
+    for norm_addr in validated_addrs:
         key = (chain_str, normalize_watchlist_key(norm_addr))
         if key not in by_key:
             added += 1

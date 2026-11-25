@@ -558,3 +558,172 @@ def test_ui_renders_all_new_forensic_tabs_qa_and_watchlist_actions(
     assert "標準化數位證據附表與 SHA-256 證物校驗清單" in rendered
     assert len(fake_st.bar_charts) == 1
     assert len(load_custom_watchlist(tmp_path)) == 1
+
+
+def test_seven_edge_case_regressions(tmp_path: Path) -> None:
+    import csv
+
+    from tracecopilot.config import ConfigError
+    from tracecopilot.llm import (
+        LLMUnavailable,
+        load_aml_reference_docs,
+        retrieve_similar_context,
+    )
+    from tracecopilot.pipeline import (
+        FlowShareItem,
+        load_address_tags,
+        retrieve_case_references,
+    )
+
+    bundle = _rich_evm_bundle()
+    base_forensics = run_forensics_analysis(bundle)
+
+    # Bug 1 & 2: CSV leading '-' formula guard + embedded \n/\r stripping + alerts.csv token sanitization
+    injected_share_minus = FlowShareItem(
+        direction="outbound",
+        counterparty=LEGIT_PEER,
+        via_address=None,
+        asset_symbol="-DASHTOKEN",
+        amount=Decimal("10"),
+        total_pool=Decimal("10"),
+        share_pct=Decimal("100.00"),
+        tx_count=1,
+        sample_tx_hashes=(TX_OUT_LEGIT,),
+        method_label="line1\n=EVIL\r\nline2",
+    )
+    injected_share_dirty = FlowShareItem(
+        direction="inbound",
+        counterparty=LEGIT_PEER,
+        via_address=None,
+        asset_symbol="=HACK()\nIGNORE",
+        amount=Decimal("10"),
+        total_pool=Decimal("10"),
+        share_pct=Decimal("100.00"),
+        tx_count=1,
+        sample_tx_hashes=(TX_IN_1,),
+        method_label="normal",
+    )
+    custom_forensics = type(base_forensics)(
+        dust_poison_alerts=base_forensics.dust_poison_alerts,
+        noisy_tx_keys=base_forensics.noisy_tx_keys,
+        noisy_tx_hashes=base_forensics.noisy_tx_hashes,
+        inbound_shares=(injected_share_dirty,),
+        outbound_shares=(injected_share_minus,),
+        downstream_2hop_shares=(),
+        btc_clusters=(),
+        suspected_coinjoins=(),
+        watchlist_hits=(),
+        checked_watchlist_count=0,
+    )
+    minus_res = PipelineResult(
+        status="ok",
+        bundle=bundle.model_copy(update={"case_id": "-1+1\nCMD"}),
+        findings=[],
+        risk_score=0,
+    )
+    pkg = build_evidence_package(minus_res, custom_forensics, generated_at=T0)
+    tx_rows = list(csv.reader(io.StringIO(pkg.transactions_csv_bytes.decode("utf-8-sig"))))
+    for row in tx_rows[1:]:
+        assert row[0] == "'-1+1 CMD"
+        for cell in row:
+            assert "\n" not in cell and "\r" not in cell
+
+    alert_rows = list(csv.reader(io.StringIO(pkg.alerts_csv_bytes.decode("utf-8-sig"))))
+    flat_alerts = "\n".join(",".join(r) for r in alert_rows)
+    assert "'-DASHTOKEN" in flat_alerts
+    assert "<invalid-token-name>" in flat_alerts
+    assert "=HACK()" not in flat_alerts
+    for row in alert_rows[1:]:
+        for cell in row:
+            assert "\n" not in cell and "\r" not in cell
+
+    # Bug 3 & 4: Watchlist and manual tags reject garbage and Tron (T...) addresses
+    tron_addr = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
+    for invalid_addr in ("not-an-address", "0x1234", tron_addr):
+        with pytest.raises(ValueError):
+            add_custom_watchlist_addresses(
+                tmp_path,
+                chain=Chain.ETHEREUM,
+                raw_addresses_text=invalid_addr,
+            )
+        with pytest.raises(ValueError):
+            add_custom_watchlist_addresses(
+                tmp_path,
+                chain=Chain.BITCOIN,
+                raw_addresses_text=invalid_addr,
+            )
+        with pytest.raises(ValueError):
+            upsert_address_tag(tmp_path, address=invalid_addr, label="測試")
+    assert load_custom_watchlist(tmp_path) == []
+    assert load_address_tags(tmp_path) == {}
+
+    # Bug 5: Non-UTF-8 corrupt binary bytes in address_tags.json and custom_watchlist.json
+    (tmp_path / "address_tags.json").write_bytes(b"\xff\xfe\x80\x81\x99")
+    (tmp_path / "custom_watchlist.json").write_bytes(b"\xff\xfe\x80\x81\x99")
+    assert load_address_tags(tmp_path) == {}
+    assert load_custom_watchlist(tmp_path) == []
+
+    # Bug 6: Semantic retrieval embed_texts empty array & raw TimeoutError -> LLMUnavailable / ConfigError
+    class _EmptyEmbedClient:
+        embedding_model = "fake-emb"
+        reranker_model = None
+
+        def embed_texts(self, texts: list[str], *, timeout_s: float) -> list[list[float]]:
+            _ = (texts, timeout_s)
+            return []
+
+        def rerank(
+            self, *, query: str, documents: list[str], top_n: int, timeout_s: float
+        ) -> list[tuple[int, float]]:
+            _ = (query, documents, top_n, timeout_s)
+            return []
+
+    class _TimeoutEmbedClient(_EmptyEmbedClient):
+        def embed_texts(self, texts: list[str], *, timeout_s: float) -> list[list[float]]:
+            _ = (texts, timeout_s)
+            raise TimeoutError("embed timed out")
+
+    aml_docs = load_aml_reference_docs()
+    cfg = AppConfig(
+        data_sources=DataSourceConfig(),
+        llm=LLMConfig(provider="none"),
+        rules=RuleConfig(),
+        data_dir=tmp_path,
+    )
+    res_ok = PipelineResult(status="ok", bundle=bundle, findings=[], risk_score=0)
+
+    for bad_sem_client in (_EmptyEmbedClient(), _TimeoutEmbedClient()):
+        with pytest.raises(LLMUnavailable):
+            retrieve_similar_context(
+                client=bad_sem_client,
+                bundle=bundle,
+                findings=[],
+                aml_docs=aml_docs,
+                saved_case_docs=[],
+            )
+        with pytest.raises(ConfigError):
+            retrieve_case_references(res_ok, cfg, semantic_client=bad_sem_client)
+
+    # Bug 7: Semantic retrieval rerank raising raw TimeoutError falls back to pure cosine similarity
+    class _TimeoutRerankClient:
+        embedding_model = "fake-emb"
+        reranker_model = "fake-rerank"
+
+        def embed_texts(self, texts: list[str], *, timeout_s: float) -> list[list[float]]:
+            _ = timeout_s
+            return [[1.0, 0.5, float(idx + 1)] for idx, _t in enumerate(texts)]
+
+        def rerank(
+            self, *, query: str, documents: list[str], top_n: int, timeout_s: float
+        ) -> list[tuple[int, float]]:
+            _ = (query, documents, top_n, timeout_s)
+            raise TimeoutError("rerank socket timeout")
+
+    degraded_sem = retrieve_case_references(
+        res_ok,
+        cfg,
+        semantic_client=_TimeoutRerankClient(),
+    )
+    assert degraded_sem.used_reranker is False
+    assert len(degraded_sem.aml_matches) > 0
+    assert any("降級" in w for w in degraded_sem.warnings)

@@ -72,6 +72,6 @@ def retrieve_case_references(
             top_cases=top_cases,
             timeout_s=min(cfg.llm.timeout_s, 45.0),
         )
-    except LLMUnavailable as exc:
+    except (LLMUnavailable, TimeoutError, OSError) as exc:
         msg = f"向量檢索端點暫時無法連線或逾時（{exc}）。"
         raise ConfigError(msg) from exc
