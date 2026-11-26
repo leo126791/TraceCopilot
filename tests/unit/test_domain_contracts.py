@@ -213,7 +213,7 @@ def test_rejects_float_amount() -> None:
             asset_contract=None,
             decimals=18,
             amount_raw="1500000000000000000",
-            amount=1.5,  # type: ignore[arg-type]  # intentional float rejection test
+            amount=1.5,
             provenance=_sample_provenance(),
         )
 
