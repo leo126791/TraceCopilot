@@ -6,6 +6,9 @@ from collections.abc import Sequence
 
 from tracecopilot.config import RuleConfig
 from tracecopilot.detect.base import Detector
+from tracecopilot.detect.baseline_taint import BaselineSpikeTaintDetector
+from tracecopilot.detect.forensics import WatchlistEntry
+from tracecopilot.detect.fresh_wallet import FreshWalletThroughputDetector
 from tracecopilot.detect.pass_through import PassThroughDetector
 from tracecopilot.detect.peel_chain import PeelChainDetector
 from tracecopilot.detect.rapid_aggregation import RapidAggregationDetector
@@ -17,7 +20,26 @@ DEFAULT_DETECTORS: tuple[Detector, ...] = (
     PeelChainDetector(),
     RapidAggregationDetector(),
     PassThroughDetector(),
+    FreshWalletThroughputDetector(),
+    BaselineSpikeTaintDetector(),
 )
+
+
+def build_default_detectors(
+    *,
+    watchlist_entries: Sequence[WatchlistEntry] | None = None,
+) -> tuple[Detector, ...]:
+    """Build standard detector suite with optional custom watchlist entries injected."""
+    if watchlist_entries is None:
+        return DEFAULT_DETECTORS
+    return (
+        SmurfingDetector(),
+        PeelChainDetector(),
+        RapidAggregationDetector(),
+        PassThroughDetector(),
+        FreshWalletThroughputDetector(),
+        BaselineSpikeTaintDetector(watchlist_entries=watchlist_entries),
+    )
 
 
 def run_detectors(

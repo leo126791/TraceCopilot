@@ -262,6 +262,12 @@ class FakeSemanticClient:
             "快進快出",
             "peel_chain",
             "剝離鏈",
+            "fresh_wallet_throughput",
+            "新錢包",
+            "baseline_spike_taint",
+            "baseline_spike",
+            "基準線",
+            "混幣",
             "usdt",
             "usdc",
             "bitcoin",
@@ -269,7 +275,7 @@ class FakeSemanticClient:
             "str",
         )
         lowered = text.lower()
-        return [float(lowered.count(kw)) + 0.05 for kw in keywords]
+        return [float(lowered.count(kw)) + 0.001 for kw in keywords]
 
     def embed_texts(self, texts: list[str], *, timeout_s: float) -> list[list[float]]:
         _ = timeout_s

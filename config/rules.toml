@@ -51,3 +51,41 @@ min_retention_ratio = "0.50"
 max_retention_ratio = "0.99"
 min_initial_amount_evm = "100"
 min_initial_sat_btc = 100000
+
+[rules.fresh_wallet_throughput]
+enabled = true
+provisional = true
+score_weight = 45
+
+[rules.fresh_wallet_throughput.params]
+max_wallet_age_hours = 24
+min_stablecoin_volume = "10000"
+min_native_eth_volume = "5"
+min_btc_volume_sat = 10000000
+
+[rules.baseline_spike_taint]
+enabled = true
+provisional = true
+score_weight = 55
+
+[rules.baseline_spike_taint.params]
+baseline_days = 30
+recent_window_hours = 24
+min_baseline_tx_count = 3
+spike_multiplier = "10"
+min_spike_amount_evm = "500"
+min_spike_sat_btc = 500000
+max_taint_hops = 3
+
+[rules.baseline_spike]
+enabled = true
+provisional = true
+score_weight = 25
+
+[rules.baseline_spike.params]
+baseline_days = 30
+recent_window_hours = 24
+min_baseline_tx_count = 3
+spike_multiplier = "10"
+min_spike_amount_evm = "500"
+min_spike_sat_btc = 500000

@@ -8,9 +8,11 @@ Presentation-only entrypoint (``make run``):
 
 from __future__ import annotations
 
+import inspect
 import time
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 import streamlit as st
@@ -22,10 +24,12 @@ from tracecopilot.pipeline import (
     PRESET_QA_QUESTIONS,
     TAG_CATEGORIES,
     AddressTag,
+    BehavioralRadarSummary,
     CaseQAResponse,
     ForensicsAnalysis,
     RetrievalSummary,
     add_custom_watchlist_addresses,
+    analyze_behavioral_radar,
     analyze_case_forensics,
     answer_case_question,
     build_evidence_package,
@@ -44,6 +48,7 @@ from tracecopilot.report import FIXED_FOOTER_DISCLAIMER
 from tracecopilot.ui.forensic_views import (
     DirectionFilter,
     TimelineGranularity,
+    build_behavioral_baseline_rows,
     build_btc_cluster_rows,
     build_coinjoin_rows,
     build_custom_watchlist_rows,
@@ -53,6 +58,7 @@ from tracecopilot.ui.forensic_views import (
     build_timeline_view,
     build_watchlist_hit_rows,
     filter_case_transactions,
+    format_wallet_age_summary,
     list_case_assets,
     parse_min_amount_input,
 )
@@ -332,6 +338,7 @@ def _execute_investigation(
     selected_chain: Chain,
     address: str,
     limit: int,
+    upstream_hops: int = 2,
     etherscan_api_key: str,
     llm_provider: str,
     llm_api_key: str,
@@ -357,6 +364,13 @@ def _execute_investigation(
         st.error(f"API 或模型設定驗證失敗：{exc}")
         return
 
+    sig_params = inspect.signature(run_investigation).parameters
+    extra_kw: dict[str, Any] = {}
+    if "lookup_first_seen" in sig_params:
+        extra_kw["lookup_first_seen"] = True
+    if "upstream_hops" in sig_params:
+        extra_kw["upstream_hops"] = upstream_hops
+
     t0 = time.perf_counter()
     if hasattr(st, "status"):
         with st.status("正在執行鏈上金流分析...", expanded=True) as status_box:
@@ -371,6 +385,7 @@ def _execute_investigation(
                 runtime_cfg,
                 limit=limit,
                 on_stage=_on_stage,
+                **extra_kw,
             )
             elapsed = time.perf_counter() - t0
             status_box.update(
@@ -385,6 +400,7 @@ def _execute_investigation(
                 address.strip(),
                 runtime_cfg,
                 limit=limit,
+                **extra_kw,
             )
     _push_navigation_result(new_result)
 
@@ -893,6 +909,61 @@ def _render_evidence_pack_tab(
         st.code(pkg.manifest_txt, language=None)
 
 
+def _render_dynamic_behavior_section(
+    result: PipelineResult,
+    radar: BehavioralRadarSummary,
+    *,
+    render_top_alerts: bool = False,
+) -> None:
+    if render_top_alerts:
+        for f in result.findings:
+            if f.pattern == "baseline_spike_taint":
+                st.error(
+                    "【高風險紅色警示】疑似基準線突變且上游涉混幣／高風險觀察地址（待人工複核）｜"
+                    f"幣別 {f.params.get('asset')} 過去 30 日均額 {f.params.get('baseline_avg_amount')} → "
+                    f"近期單筆暴增至 {f.params.get('spike_amount')}（{f.params.get('spike_ratio')} 倍），"
+                    f"且往上追溯第 {f.params.get('taint_hops')} 層發現關聯來源 "
+                    f"{f.params.get('taint_source_address')}（{f.params.get('taint_source_label')}）。"
+                    f"風險加權 +{f.score_contribution} 分，污染路徑已於資金圖譜標紅。"
+                )
+            elif f.pattern == "fresh_wallet_throughput":
+                age_sec = int(f.params.get("wallet_age_seconds", 0))
+                age_hr = (Decimal(age_sec) / Decimal(3600)).quantize(
+                    Decimal("0.01"), rounding=ROUND_HALF_UP
+                )
+                st.error(
+                    "【免洗新錢包異常雷達】疑似零歷史新錢包＋大額吞吐異常（待人工複核）｜"
+                    f"錢包創立（首筆交易）距最新交易僅 {age_hr} 小時（<= {f.params.get('max_wallet_age_hours', 24)} 小時），"
+                    f"即發生高額 {f.params.get('asset_group')} 吞吐共 {f.params.get('throughput_amount')} "
+                    f"（風險加權 +{f.score_contribution} 分）。"
+                )
+            elif f.pattern == "baseline_spike":
+                st.warning(
+                    "【動態基準線突變提示】疑似 30 日行為基準線單筆金額暴增（待人工複核）｜"
+                    f"幣別 {f.params.get('asset')} 過去 30 日均額 {f.params.get('baseline_avg_amount')} → "
+                    f"近期單筆暴增至 {f.params.get('spike_amount')}（{f.params.get('spike_ratio')} 倍，"
+                    f"風險加權 +{f.score_contribution} 分）。"
+                )
+        return
+
+    st.divider()
+    st.subheader("動態行為特徵偵測雷達（新錢包帳齡 × 30 日基準線 × 多層上游污點溯源）")
+    st.caption(format_wallet_age_summary(radar))
+    if radar.upstream_taint is not None:
+        taint = radar.upstream_taint
+        st.error(
+            f"上游污點溯源提示：於第 {taint.hop_count} 層上游檢出高風險／混幣關聯來源 "
+            f"{taint.source_address}（{taint.source_label}）｜"
+            f"傳遞路徑：{' → '.join(taint.path_addresses)}（供專責人員複核，非自動認定）。"
+        )
+    else:
+        st.caption("上游污點溯源：目前涵蓋之上游層級內未檢出混幣器或離線觀察清單關聯來源。")
+
+    baseline_rows = build_behavioral_baseline_rows(radar)
+    if baseline_rows:
+        st.dataframe(pd.DataFrame(baseline_rows), use_container_width=True, hide_index=True)
+
+
 def _render_result(
     result: PipelineResult,
     *,
@@ -922,6 +993,7 @@ def _render_result(
 
     data_dir = base_cfg.data_dir if base_cfg is not None else None
     forensics = analyze_case_forensics(bundle, data_dir=data_dir)
+    radar = analyze_behavioral_radar(bundle, data_dir=data_dir)
 
     cov = format_coverage_summary(bundle)
     col1, col2, col3, col4 = st.columns(4)
@@ -929,6 +1001,8 @@ def _render_result(
     col2.metric("觸發異常態樣數", len(result.findings))
     col3.metric("納入交易筆數", f"{cov.returned} / {cov.requested}")
     col4.metric("資料完整度", "完整" if cov.complete else "部分／截斷")
+
+    _render_dynamic_behavior_section(result, radar, render_top_alerts=True)
 
     if not cov.complete:
         st.warning(f"資料涵蓋範圍未完整（complete=False）｜時間區間：{cov.time_range_taipei}")
@@ -939,7 +1013,7 @@ def _render_result(
 
     tab_findings, tab_graph, tab_timeline, tab_txs, tab_qa, tab_pdf = st.tabs(
         [
-            "異常態樣與制裁投毒",
+            "異常態樣與動態雷達",
             "資金流向圖譜",
             "時序流速與比例聚類",
             "交易明細與多維過濾",
@@ -955,6 +1029,8 @@ def _render_result(
             st.dataframe(pd.DataFrame(finding_rows), use_container_width=True, hide_index=True)
         else:
             st.info("依目前設定之確定性規則，本查詢範圍內未觸發異常態樣。")
+
+        _render_dynamic_behavior_section(result, radar, render_top_alerts=False)
 
         _render_watchlist_and_poison_section(
             bundle,
@@ -1214,6 +1290,12 @@ def _render_sidebar(base_cfg: AppConfig) -> tuple[str, str, str, dict[str, Addre
             key="target_address_input",
         )
         limit = st.slider("擷取最近交易筆數上限", min_value=20, max_value=50, value=50)
+        upstream_hops = st.slider(
+            "上游污點追溯層數（Hop）",
+            min_value=1,
+            max_value=3,
+            value=2,
+        )
 
         should_run = st.button("執行鏈上金流分析", type="primary") or (
             isinstance(pending_addr, str) and bool(pending_addr.strip())
@@ -1232,6 +1314,7 @@ def _render_sidebar(base_cfg: AppConfig) -> tuple[str, str, str, dict[str, Addre
                 selected_chain=selected_chain,
                 address=target_addr,
                 limit=limit,
+                upstream_hops=upstream_hops,
                 etherscan_api_key=etherscan_api_key,
                 llm_provider=llm_provider,
                 llm_api_key=llm_api_key,

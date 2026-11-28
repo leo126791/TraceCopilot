@@ -22,6 +22,7 @@ from tracecopilot.ingest.errors import (
 )
 from tracecopilot.ingest.etherscan import EtherscanClient
 from tracecopilot.ingest.http import RetryingHttpClient, TokenBucketRateLimiter
+from tracecopilot.ingest.upstream import enrich_bundle_with_upstream_hops
 
 
 def ingest_address(
@@ -33,13 +34,31 @@ def ingest_address(
     limit: int = 50,
     case_id: str | None = None,
     retry_wait_s: float = 0.5,
+    lookup_first_seen: bool = False,
+    upstream_hops: int = 1,
 ) -> CaseBundle:
-    """Dispatch ingestion for an Ethereum or Bitcoin address."""
+    """Dispatch ingestion for an Ethereum or Bitcoin address (with optional upstream hops)."""
     if chain == Chain.ETHEREUM:
         eth_client = EtherscanClient(cfg, data_dir=data_dir, retry_wait_s=retry_wait_s)
-        return eth_client.fetch_case(address, limit=limit, case_id=case_id)
-    btc_client = BlockstreamClient(cfg, data_dir=data_dir, retry_wait_s=retry_wait_s)
-    return btc_client.fetch_case(address, limit=limit, case_id=case_id)
+        bundle = eth_client.fetch_case(
+            address,
+            limit=limit,
+            case_id=case_id,
+            lookup_first_seen=lookup_first_seen,
+        )
+    else:
+        btc_client = BlockstreamClient(cfg, data_dir=data_dir, retry_wait_s=retry_wait_s)
+        bundle = btc_client.fetch_case(address, limit=limit, case_id=case_id)
+
+    if upstream_hops > 1:
+        bundle = enrich_bundle_with_upstream_hops(
+            bundle,
+            cfg,
+            data_dir=data_dir,
+            upstream_hops=upstream_hops,
+            retry_wait_s=retry_wait_s,
+        )
+    return bundle
 
 
 __all__ = [
@@ -52,6 +71,7 @@ __all__ = [
     "RetryingHttpClient",
     "TokenBucketRateLimiter",
     "UpstreamAPIError",
+    "enrich_bundle_with_upstream_hops",
     "format_eth_checksum",
     "ingest_address",
     "normalize_eth_address",

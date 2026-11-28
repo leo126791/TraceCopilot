@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from tracecopilot.config import AppConfig, ConfigError
-from tracecopilot.detect import run_detectors
+from tracecopilot.detect import build_default_detectors, load_ofac_watchlist, run_detectors
 from tracecopilot.domain import (
     CaseBundle,
     Chain,
@@ -29,6 +29,7 @@ from tracecopilot.llm import (
     explain_case,
 )
 from tracecopilot.pipeline.storage import save_case_result
+from tracecopilot.pipeline.watchlist import load_custom_watchlist
 from tracecopilot.report import DEFAULT_TYPOLOGY_PATH, export_report_pdf
 
 
@@ -55,6 +56,8 @@ def run_investigation(
     typology_path: Path = DEFAULT_TYPOLOGY_PATH,
     persist_case: bool = True,
     retry_wait_s: float = 0.5,
+    lookup_first_seen: bool = False,
+    upstream_hops: int = 1,
     on_stage: Callable[[str], None] | None = None,
 ) -> PipelineResult:
     """Execute ingest -> detect -> llm -> grounding -> graph -> report with degradation."""
@@ -65,8 +68,8 @@ def run_investigation(
         if on_stage is not None:
             on_stage(stage_text)
 
-    # Stage 1: Ingest
-    _notify("1/4 擷取鏈上公開交易資料中...")
+    # Stage 1: Ingest (with optional first-seen check & bounded upstream taint hops)
+    _notify("1/4 擷取鏈上公開交易資料與上游溯源中...")
     try:
         bundle = ingest_address(
             chain,
@@ -76,6 +79,8 @@ def run_investigation(
             limit=limit,
             case_id=case_id,
             retry_wait_s=retry_wait_s,
+            lookup_first_seen=lookup_first_seen,
+            upstream_hops=upstream_hops,
         )
     except (ConfigError, IngestError) as exc:
         warnings.append(f"資料擷取失敗：{exc}")
@@ -85,9 +90,11 @@ def run_investigation(
         degraded = True
         warnings.append("資料涵蓋範圍不完整（complete=False），請專責人員留意未涵蓋之交易區段。")
 
-    # Stage 2: Deterministic Rule Detection
-    _notify("2/4 執行確定性異常態樣規則偵測中...")
-    findings, risk_score = run_detectors(bundle, cfg.rules)
+    # Stage 2: Deterministic Rule & Dynamic Behavioral Detection
+    _notify("2/4 執行確定性異常態樣與動態行為污點偵測中...")
+    combined_watchlist = [*load_ofac_watchlist(), *load_custom_watchlist(cfg.data_dir)]
+    active_detectors = build_default_detectors(watchlist_entries=combined_watchlist)
+    findings, risk_score = run_detectors(bundle, cfg.rules, detectors=active_detectors)
 
     # Stage 3 & 4: Optional LLM Explanation + Mandatory Deterministic Grounding
     explanation: LLMExplanation | None = None

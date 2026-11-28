@@ -2,6 +2,7 @@
 
 from tracecopilot.ui.forensic_views import (
     TimelineView,
+    build_behavioral_baseline_rows,
     build_btc_cluster_rows,
     build_coinjoin_rows,
     build_custom_watchlist_rows,
@@ -12,6 +13,7 @@ from tracecopilot.ui.forensic_views import (
     build_watchlist_hit_rows,
     classify_tx_direction,
     filter_case_transactions,
+    format_wallet_age_summary,
     list_case_assets,
     parse_min_amount_input,
 )
@@ -55,6 +57,7 @@ __all__ = [
     "UnverifiedFlagDisplay",
     "VerifiedFlagDisplay",
     "build_address_summary_rows",
+    "build_behavioral_baseline_rows",
     "build_btc_cluster_rows",
     "build_coinjoin_rows",
     "build_custom_watchlist_rows",
@@ -77,6 +80,7 @@ __all__ = [
     "format_coverage_summary",
     "format_nav_breadcrumb",
     "format_time_taipei",
+    "format_wallet_age_summary",
     "inject_graph_node_inspector",
     "list_case_assets",
     "parse_min_amount_input",

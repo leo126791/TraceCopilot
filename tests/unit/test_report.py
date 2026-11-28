@@ -183,7 +183,15 @@ def _explanation_and_mixed_grounding() -> tuple[LLMExplanation, GroundingReport]
 
 def test_typology_reference_loads_and_handles_missing_file(tmp_path: Path) -> None:
     refs = load_typology_reference(TYPOLOGY_TOML)
-    assert set(refs) == {"smurfing", "rapid_aggregation", "pass_through", "peel_chain"}
+    assert set(refs) == {
+        "smurfing",
+        "rapid_aggregation",
+        "pass_through",
+        "peel_chain",
+        "fresh_wallet_throughput",
+        "baseline_spike",
+        "baseline_spike_taint",
+    }
     assert refs["smurfing"].provisional is True
     assert load_typology_reference(tmp_path / "nonexistent.toml") == {}
 

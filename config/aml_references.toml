@@ -49,3 +49,19 @@ source = "內部輔助初審作業檢核指引（PROVISIONAL）"
 pattern_hint = "general"
 provisional = true
 summary = "撰擬 STR 初審草稿時，所有金額、時間與地址敘述均須對應可驗證之鏈上 TxHash，並清楚揭露查詢筆數上限、分頁是否完整（complete 旗標）及時間區間；鏈上追蹤結果僅供輔助，不得取代專責人員之實質審查與法遵核定。"
+
+[[references]]
+id = "REF-FATF-VA-FRESH-WALLET"
+title = "零歷史新創立錢包短時間大額穩定幣吞吐（疑似免洗中繼錢包特徵）"
+source = "FATF Virtual Assets Red Flag Indicators（摘要參考，PROVISIONAL）"
+pattern_hint = "fresh_wallet_throughput"
+provisional = true
+summary = "鏈上首次出現交易活動未滿 24 小時之全新非託管地址，隨即發生高額穩定幣（如 USDT／USDC）或主幣進出吞吐，缺乏過往正常互動歷史；常見於臨時建立之一次性資金轉運節點，建議專責人員加強查核上下游對手與客戶交易合理性。"
+
+[[references]]
+id = "REF-FATF-VA-SPIKE-TAINT"
+title = "歷史行為基準線突變合併多層上游混幣或高風險清單關聯（疑似休眠／養號突變特徵）"
+source = "FATF & VASP 交易監控動態態樣參考重點（PROVISIONAL）"
+pattern_hint = "baseline_spike_taint"
+provisional = true
+summary = "地址長期維持小額固定交易基準線（如過去 30 日均額偏低），卻於近期突然出現逾 10 倍之單筆大額交易，且往前追溯 2 至 3 層上游入金來源涉及公開制裁／混幣服務或觀察清單地址；屬於高優先級強化盡職調查（EDD）提示。"

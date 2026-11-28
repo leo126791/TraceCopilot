@@ -23,6 +23,7 @@ from tracecopilot.domain import BtcTransaction, CaseBundle, Chain, EvmTransfer
 from tracecopilot.pipeline import (
     AddressTag,
     ArtifactDigest,
+    BehavioralRadarSummary,
     BtcHeuristicCluster,
     DustPoisonAlert,
     FlowShareItem,
@@ -440,3 +441,33 @@ def build_digest_rows(digests: Sequence[ArtifactDigest]) -> list[dict[str, str |
         }
         for d in digests
     ]
+
+
+def format_wallet_age_summary(radar: BehavioralRadarSummary) -> str:
+    """Format verified wallet first-seen timestamp (UTC+8) and active age window."""
+    if radar.first_seen_utc is None or radar.wallet_age_hours is None:
+        return "錢包首筆交易時間：未完整涵蓋（分頁截斷且無首筆查證紀錄，不判定為新錢包）"
+    first_taipei = radar.first_seen_utc.astimezone(_TAIPEI_TZ).strftime("%Y-%m-%d %H:%M:%S UTC+8")
+    badge = "屬於 <= 24 小時新活動錢包" if radar.is_fresh_24h else "超過 24 小時歷史錢包"
+    return f"錢包首筆交易時間：{first_taipei} ｜ 觀測活躍跨度：{radar.wallet_age_hours} 小時（{badge}）"
+
+
+def build_behavioral_baseline_rows(
+    radar: BehavioralRadarSummary,
+) -> list[dict[str, str]]:
+    """Format 30-day historical baseline vs. newest-24h spike table rows."""
+    rows: list[dict[str, str]] = []
+    for m in radar.asset_baselines:
+        sym_disp = "BTC (sat)" if m.asset_symbol == "BTC_SAT" else _safe_sym(m.asset_symbol)
+        ratio_disp = f"{m.spike_ratio} 倍" if m.spike_ratio is not None else "無過去 30 日歷史基準"
+        rows.append(
+            {
+                "幣別": sym_disp,
+                "過去 30 日基準筆數": str(m.baseline_tx_count),
+                "過去 30 日平均單筆金額": str(m.baseline_avg),
+                "近 24 小時最大單筆金額": str(m.recent_max_amount),
+                "單筆暴增倍數": ratio_disp,
+                "峰值交易 TxHash": m.recent_max_tx_hash,
+            }
+        )
+    return rows

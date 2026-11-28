@@ -108,7 +108,10 @@
         "smurfing",
         "peel_chain",
         "rapid_aggregation",
-        "pass_through"
+        "pass_through",
+        "fresh_wallet_throughput",
+        "baseline_spike",
+        "baseline_spike_taint"
       ],
       "title": "Pattern",
       "type": "string"

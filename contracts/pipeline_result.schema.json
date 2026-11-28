@@ -158,6 +158,19 @@
           "title": "Complete",
           "type": "boolean"
         },
+        "first_seen_utc": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "First Seen Utc"
+        },
         "newest": {
           "anyOf": [
             {
@@ -465,7 +478,10 @@
             "smurfing",
             "peel_chain",
             "rapid_aggregation",
-            "pass_through"
+            "pass_through",
+            "fresh_wallet_throughput",
+            "baseline_spike",
+            "baseline_spike_taint"
           ],
           "title": "Pattern",
           "type": "string"
@@ -624,7 +640,10 @@
             "smurfing",
             "peel_chain",
             "rapid_aggregation",
-            "pass_through"
+            "pass_through",
+            "fresh_wallet_throughput",
+            "baseline_spike",
+            "baseline_spike_taint"
           ],
           "title": "Pattern",
           "type": "string"
@@ -658,7 +677,10 @@
             "smurfing",
             "peel_chain",
             "rapid_aggregation",
-            "pass_through"
+            "pass_through",
+            "fresh_wallet_throughput",
+            "baseline_spike",
+            "baseline_spike_taint"
           ],
           "title": "Pattern",
           "type": "string"

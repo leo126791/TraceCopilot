@@ -184,6 +184,8 @@ class BlockstreamClient:
             notes.append(f"includes {unconfirmed_count} unconfirmed mempool transaction(s)")
 
         times = [t.block_time for t in ordered if t.block_time is not None]
+        oldest_time = min(times) if times else None
+        newest_time = max(times) if times else None
         return CaseBundle(
             case_id=case_id or f"btc-{canonical_addr[:10]}",
             chain=Chain.BITCOIN,
@@ -193,8 +195,9 @@ class BlockstreamClient:
                 requested=limit,
                 returned=len(ordered),
                 complete=complete,
-                oldest=min(times) if times else None,
-                newest=max(times) if times else None,
+                oldest=oldest_time,
+                newest=newest_time,
+                first_seen_utc=oldest_time if complete else None,
                 notes=notes,
             ),
         )

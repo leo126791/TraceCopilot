@@ -22,3 +22,18 @@ provisional = true
 display_name_zh = "疑似剝離鏈移轉（Peel Chain）"
 reference_code = "PROVISIONAL-待專責人員確認內部態樣編號"
 provisional = true
+
+[patterns.fresh_wallet_throughput]
+display_name_zh = "疑似零歷史新錢包＋大額吞吐異常（待人工複核）"
+reference_code = "PROVISIONAL-待專責人員確認內部態樣編號"
+provisional = true
+
+[patterns.baseline_spike]
+display_name_zh = "疑似行為基準線單筆金額暴增（30-Day Baseline Spike）"
+reference_code = "PROVISIONAL-待專責人員確認內部態樣編號"
+provisional = true
+
+[patterns.baseline_spike_taint]
+display_name_zh = "疑似基準線突變且上游涉混幣／高風險觀察地址（待人工複核）"
+reference_code = "PROVISIONAL-待專責人員確認內部態樣編號"
+provisional = true

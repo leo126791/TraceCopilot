@@ -16,8 +16,10 @@ from pathlib import Path
 from tracecopilot.detect import (
     DEFAULT_FORENSICS_TOML,
     DEFAULT_OFAC_TOML,
+    BehavioralRadarSummary,
     ForensicsAnalysis,
     WatchlistEntry,
+    build_behavioral_radar_summary,
     load_forensics_thresholds,
     load_ofac_watchlist,
     normalize_watchlist_key,
@@ -180,3 +182,21 @@ def analyze_case_forensics(
     if data_dir is not None:
         entries.extend(load_custom_watchlist(data_dir))
     return run_forensics_analysis(bundle, thresholds=thresholds, watchlist_entries=entries)
+
+
+def analyze_behavioral_radar(
+    bundle: CaseBundle,
+    *,
+    data_dir: Path | None = None,
+    ofac_toml: Path = DEFAULT_OFAC_TOML,
+    max_taint_hops: int = 3,
+) -> BehavioralRadarSummary:
+    """Build dynamic wallet-age, 30-day baseline, and multi-hop taint summary for UI display."""
+    entries = load_ofac_watchlist(ofac_toml)
+    if data_dir is not None:
+        entries.extend(load_custom_watchlist(data_dir))
+    return build_behavioral_radar_summary(
+        bundle,
+        watchlist_entries=entries,
+        max_taint_hops=max_taint_hops,
+    )

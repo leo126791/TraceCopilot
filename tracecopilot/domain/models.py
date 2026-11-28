@@ -13,7 +13,15 @@ from typing import Annotated, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
-PatternName = Literal["smurfing", "peel_chain", "rapid_aggregation", "pass_through"]
+PatternName = Literal[
+    "smurfing",
+    "peel_chain",
+    "rapid_aggregation",
+    "pass_through",
+    "fresh_wallet_throughput",
+    "baseline_spike",
+    "baseline_spike_taint",
+]
 GroundingVerdict = Literal["verified", "unsupported", "out_of_scope"]
 GroundingReason = Literal[
     "tx_hash_not_in_data",
@@ -108,6 +116,7 @@ class Coverage(BaseModel):
     complete: bool
     oldest: AwareDatetime | None
     newest: AwareDatetime | None
+    first_seen_utc: AwareDatetime | None = None
     notes: list[str]
 
 

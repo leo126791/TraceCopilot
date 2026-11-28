@@ -1,11 +1,14 @@
 """End-to-end investigation pipeline orchestration and graceful degradation."""
 
 from tracecopilot.detect import (
+    AssetBaselineMetric,
+    BehavioralRadarSummary,
     BtcHeuristicCluster,
     DustPoisonAlert,
     FlowShareItem,
     ForensicsAnalysis,
     SuspectedCoinJoinTx,
+    UpstreamTaintMatch,
     WatchlistEntry,
     WatchlistHit,
     load_ofac_watchlist,
@@ -37,6 +40,7 @@ from tracecopilot.pipeline.tags import (
 )
 from tracecopilot.pipeline.watchlist import (
     add_custom_watchlist_addresses,
+    analyze_behavioral_radar,
     analyze_case_forensics,
     delete_custom_watchlist_address,
     load_custom_watchlist,
@@ -47,6 +51,8 @@ __all__ = [
     "TAG_CATEGORIES",
     "AddressTag",
     "ArtifactDigest",
+    "AssetBaselineMetric",
+    "BehavioralRadarSummary",
     "BtcHeuristicCluster",
     "CaseQAResponse",
     "DustPoisonAlert",
@@ -56,9 +62,11 @@ __all__ = [
     "RetrievalSummary",
     "RetrievedMatch",
     "SuspectedCoinJoinTx",
+    "UpstreamTaintMatch",
     "WatchlistEntry",
     "WatchlistHit",
     "add_custom_watchlist_addresses",
+    "analyze_behavioral_radar",
     "analyze_case_forensics",
     "answer_case_question",
     "build_evidence_package",

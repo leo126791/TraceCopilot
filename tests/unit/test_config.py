@@ -62,6 +62,9 @@ def test_load_default_config_with_llm_none_succeeds() -> None:
         "rapid_aggregation",
         "pass_through",
         "peel_chain",
+        "fresh_wallet_throughput",
+        "baseline_spike_taint",
+        "baseline_spike",
     }
     assert all(entry.provisional for entry in cfg.rules.rules.values())
 

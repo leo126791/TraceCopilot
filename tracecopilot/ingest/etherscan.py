@@ -211,6 +211,41 @@ class EtherscanClient:
 
         return transfers, complete
 
+    def fetch_first_seen_utc(self, address: str) -> datetime | None:
+        """Query earliest-ever native or ERC-20 transfer timestamp (``sort=asc``, offset=1)."""
+        normalized_addr = normalize_eth_address(address)
+        api_key = self._cfg.require_etherscan_api_key()
+        earliest_candidates: list[datetime] = []
+
+        for action in ("txlist", "tokentx"):
+            params: dict[str, str | int] = {
+                "chainid": self._cfg.etherscan_chain_id,
+                "module": "account",
+                "action": action,
+                "address": normalized_addr,
+                "page": 1,
+                "offset": 1,
+                "sort": "asc",
+                "apikey": api_key,
+            }
+            try:
+                rows: list[dict[str, Any]] = self._http.get_json(
+                    self._cfg.etherscan_base_url,
+                    params=params,
+                    validate_json=_validate_etherscan_envelope,
+                )
+            except IngestError:
+                continue
+            if rows and "timeStamp" in rows[0]:
+                try:
+                    earliest_candidates.append(
+                        datetime.fromtimestamp(int(str(rows[0]["timeStamp"])), tz=UTC)
+                    )
+                except (ValueError, OverflowError):
+                    continue
+
+        return min(earliest_candidates) if earliest_candidates else None
+
     def fetch_case(
         self,
         address: str,
@@ -218,6 +253,7 @@ class EtherscanClient:
         limit: int = 50,
         case_id: str | None = None,
         filter_zero_value: bool = True,
+        lookup_first_seen: bool = False,
     ) -> CaseBundle:
         """Fetch recent ETH and ERC-20 transfers for ``address`` as a ``CaseBundle``."""
         normalized_addr = normalize_eth_address(address)
@@ -286,6 +322,17 @@ class EtherscanClient:
             notes.append(f"merged transfers truncated to limit={limit}")
 
         times = [t.block_time for t in merged]
+        oldest_time = min(times) if times else None
+        newest_time = max(times) if times else None
+        first_seen_utc: datetime | None = oldest_time if complete else None
+        if not complete and lookup_first_seen:
+            looked_up = self.fetch_first_seen_utc(normalized_addr)
+            if looked_up is not None:
+                first_seen_utc = (
+                    min(looked_up, oldest_time) if oldest_time is not None else looked_up
+                )
+                notes.append(f"verified wallet first_seen_utc={first_seen_utc.isoformat()}")
+
         return CaseBundle(
             case_id=case_id or f"eth-{normalized_addr[2:10]}",
             chain=Chain.ETHEREUM,
@@ -295,8 +342,9 @@ class EtherscanClient:
                 requested=limit,
                 returned=len(merged),
                 complete=complete,
-                oldest=min(times) if times else None,
-                newest=max(times) if times else None,
+                oldest=oldest_time,
+                newest=newest_time,
+                first_seen_utc=first_seen_utc,
                 notes=notes,
             ),
         )
