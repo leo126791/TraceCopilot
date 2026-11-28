@@ -3,12 +3,16 @@
 本文件記錄 TraceCopilot 使用之公開區塊鏈 API 行為、限流、分頁與條款查證結果。
 依 `SKILL.md` §7，所有實作均須對照官方文件或已錄製之 fixtures，並將確認結果與日期寫入本檔；限額數字一律置於設定檔，不得散落於程式碼中。
 
-## 1. Etherscan API V2（Ethereum 主網）
+## 1. Etherscan API V2（Ethereum 與多鏈 EVM 主網）
 
-* **最近查證日期**：2026-11-14（承襲 `tracecopilot-dev/references/data-sources.md` 基準；實作 `ingest/` 前須再次核對官方文件與條款）
+* **最近查證日期**：2026-11-29（對照 `docs.etherscan.io/supported-chains` 官方 V2 多鏈與免費層支援規範；承襲 2026-11-14 基準）
 * **Base URL**：`https://api.etherscan.io/v2/api`
 * **驗證方式**：Query 參數 `apikey`，由環境變數 `ETHERSCAN_API_KEY` 載入，禁止寫入版控或日誌。
-* **鏈別參數**：必填 `chainid`（Ethereum 主網為 `1`；清單可對照 `https://api.etherscan.io/v2/chainlist`）。
+* **鏈別參數與多鏈設定（`config/evm_chains.toml`）**：
+  * 必填 `chainid`（透過單一 Etherscan V2 API Key 切換多條 EVM 鏈）。
+  * **免費層直接支援主網（Free Tier）**：Ethereum (`1`, `ETH`)、Polygon PoS (`137`, `POL`)、Arbitrum One (`42161`, `ETH`)、Linea (`59144`, `ETH`)、Scroll (`534352`, `ETH`)、Mantle (`5000`, `MNT`)。
+  * **需付費方案主網（Paid Tier Only）**：BNB Smart Chain (`56`, `BNB`)、Base (`8453`, `ETH`)、OP Mainnet (`10`, `ETH`)、Avalanche C-Chain (`43114`, `AVAX`)。若以免費層金鑰呼叫上述付費鏈帳戶交易端點，API 會回傳 `status="0"`, `message="NOTOK"` 且 `result` 含 `"Free API access is not supported for this chain"`／`"upgrade your api plan"`，程式須攔截並轉為清楚之中文錯誤提示（不重試無效請求）。
+  * 原生交易（`txlist`）之 `asset_symbol` 依 `config/evm_chains.toml` 對應主幣代號（如 Polygon 為 `POL`、BSC 為 `BNB`、Avalanche 為 `AVAX`、Mantle 為 `MNT`，其餘 L2／主網為 `ETH`，均為 18 位小數）。
 * **主要端點**：
   * 主幣交易：`module=account&action=txlist&address=...&page=...&offset=...&sort=desc`
   * ERC-20 轉帳：`module=account&action=tokentx&address=...`（可選 `contractaddress`）

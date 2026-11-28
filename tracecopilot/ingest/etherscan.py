@@ -9,7 +9,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from tracecopilot.config import DataSourceConfig
+from tracecopilot.config import DataSourceConfig, resolve_evm_chain_spec
 from tracecopilot.domain import CaseBundle, Chain, Coverage, EvmTransfer, Provenance
 from tracecopilot.ingest.addresses import normalize_eth_address
 from tracecopilot.ingest.errors import (
@@ -22,6 +22,11 @@ from tracecopilot.ingest.http import RetryingHttpClient, save_raw_payload
 
 _SAFE_SYMBOL_RE = re.compile(r"[A-Za-z0-9 ._\-]{1,32}")
 _INVALID_ASSET_PLACEHOLDER = "<invalid-token-name>"
+_PAID_PLAN_MARKERS = (
+    "free api access is not supported",
+    "not supported for this chain",
+    "upgrade your api plan",
+)
 _QUOTA_MARKERS = ("daily limit", "quota", "exhausted", "free tier", "credit")
 _RATE_LIMIT_MARKERS = ("rate limit", "max calls per sec")
 _EMPTY_MARKERS = ("no transactions found", "no records found")
@@ -57,6 +62,12 @@ def _validate_etherscan_envelope(payload: Any) -> list[dict[str, Any]]:
         return []
 
     detail = f"{message} {result}".lower()
+    if any(marker in detail for marker in _PAID_PLAN_MARKERS):
+        msg = (
+            "此 EVM 鏈別於 Etherscan API V2 需付費方案金鑰；"
+            "免費層目前直接支援 Ethereum、Polygon PoS、Arbitrum One、Linea、Scroll、Mantle 等主網。"
+        )
+        raise UpstreamAPIError(msg)
     if any(marker in detail for marker in _RATE_LIMIT_MARKERS):
         msg = "Etherscan API rate limit reached."
         raise RateLimitError(msg)
@@ -68,7 +79,13 @@ def _validate_etherscan_envelope(payload: Any) -> list[dict[str, Any]]:
     raise UpstreamAPIError(msg)
 
 
-def _normalize_native_tx(item: dict[str, Any], provenance: Provenance) -> EvmTransfer:
+def _normalize_native_tx(
+    item: dict[str, Any],
+    provenance: Provenance,
+    *,
+    native_symbol: str = "ETH",
+    native_decimals: int = 18,
+) -> EvmTransfer:
     tx_hash = str(item["hash"]).strip().lower()
     from_addr = str(item["from"]).strip().lower()
     raw_to = str(item.get("to") or "").strip().lower()
@@ -81,11 +98,11 @@ def _normalize_native_tx(item: dict[str, Any], provenance: Provenance) -> EvmTra
         block_time=block_time,
         from_addr=from_addr,
         to_addr=to_addr,
-        asset_symbol="ETH",
+        asset_symbol=_sanitize_asset_symbol(native_symbol),
         asset_contract=None,
-        decimals=18,
+        decimals=native_decimals,
         amount_raw=amount_raw,
-        amount=_parse_decimal_amount(amount_raw, 18),
+        amount=_parse_decimal_amount(amount_raw, native_decimals),
         provenance=provenance,
     )
 
@@ -154,8 +171,13 @@ class EtherscanClient:
         address: str,
         api_key: str,
         limit: int,
+        native_symbol: str = "ETH",
+        native_decimals: int = 18,
     ) -> tuple[list[EvmTransfer], bool]:
-        source_api = f"etherscan_v2:{action}"
+        chain_id = self._cfg.etherscan_chain_id
+        source_api = (
+            f"etherscan_v2:{action}" if chain_id == 1 else f"etherscan_v2:chain{chain_id}:{action}"
+        )
         transfers: list[EvmTransfer] = []
         complete = True
         page = 1
@@ -163,7 +185,7 @@ class EtherscanClient:
 
         while len(transfers) < limit:
             params: dict[str, str | int] = {
-                "chainid": self._cfg.etherscan_chain_id,
+                "chainid": chain_id,
                 "module": "account",
                 "action": action,
                 "address": address,
@@ -198,7 +220,14 @@ class EtherscanClient:
                 break
             for idx, item in enumerate(rows):
                 if action == "txlist":
-                    transfers.append(_normalize_native_tx(item, prov))
+                    transfers.append(
+                        _normalize_native_tx(
+                            item,
+                            prov,
+                            native_symbol=native_symbol,
+                            native_decimals=native_decimals,
+                        )
+                    )
                 else:
                     transfers.append(_normalize_erc20_tx(item, prov, fallback_idx=idx))
 
@@ -258,6 +287,7 @@ class EtherscanClient:
         """Fetch recent ETH and ERC-20 transfers for ``address`` as a ``CaseBundle``."""
         normalized_addr = normalize_eth_address(address)
         api_key = self._cfg.require_etherscan_api_key()
+        chain_spec = resolve_evm_chain_spec(self._cfg.etherscan_chain_id)
 
         notes: list[str] = []
         complete = True
@@ -270,6 +300,8 @@ class EtherscanClient:
                 address=normalized_addr,
                 api_key=api_key,
                 limit=limit,
+                native_symbol=chain_spec.native_symbol,
+                native_decimals=chain_spec.native_decimals,
             )
             txlist_ok = True
             collected.extend(native_txs)
@@ -333,10 +365,17 @@ class EtherscanClient:
                 )
                 notes.append(f"verified wallet first_seen_utc={first_seen_utc.isoformat()}")
 
+        default_case_id = (
+            f"eth-{normalized_addr[2:10]}"
+            if chain_spec.chain_id == 1
+            else f"evm{chain_spec.chain_id}-{normalized_addr[2:10]}"
+        )
         return CaseBundle(
-            case_id=case_id or f"eth-{normalized_addr[2:10]}",
+            case_id=case_id or default_case_id,
             chain=Chain.ETHEREUM,
             target_address=normalized_addr,
+            evm_chain_id=chain_spec.chain_id,
+            evm_network=chain_spec.display_name,
             transactions=list(merged),
             coverage=Coverage(
                 requested=limit,

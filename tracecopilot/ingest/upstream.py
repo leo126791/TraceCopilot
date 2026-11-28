@@ -105,8 +105,15 @@ def enrich_bundle_with_upstream_hops(
     }
     seen_btc: set[str] = {tx.tx_hash.lower() for tx in all_txs if isinstance(tx, BtcTransaction)}
 
+    effective_eth_cfg = (
+        cfg.model_copy(update={"etherscan_chain_id": bundle.evm_chain_id})
+        if bundle.chain == Chain.ETHEREUM
+        and bundle.evm_chain_id is not None
+        and bundle.evm_chain_id != cfg.etherscan_chain_id
+        else cfg
+    )
     eth_client = (
-        EtherscanClient(cfg, data_dir=data_dir, retry_wait_s=retry_wait_s)
+        EtherscanClient(effective_eth_cfg, data_dir=data_dir, retry_wait_s=retry_wait_s)
         if bundle.chain == Chain.ETHEREUM
         else None
     )

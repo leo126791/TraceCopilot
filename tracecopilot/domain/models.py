@@ -128,6 +128,8 @@ class CaseBundle(BaseModel):
     case_id: str
     chain: Chain
     target_address: str
+    evm_chain_id: int | None = None
+    evm_network: str | None = None
     transactions: list[TransactionRecord]
     coverage: Coverage
 

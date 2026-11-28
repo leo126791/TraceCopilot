@@ -27,7 +27,19 @@ from tracecopilot.detect.forensics import normalize_watchlist_key
 from tracecopilot.domain import BtcTransaction, CaseBundle, Chain, EvmTransfer, Finding
 
 STABLECOIN_SYMBOLS: frozenset[str] = frozenset(
-    {"USDT", "USDC", "DAI", "FDUSD", "PYUSD", "USDE", "TUSD", "BUSD", "USDP"}
+    {
+        "USDT",
+        "USDT0",
+        "USDC",
+        "USDC.E",
+        "DAI",
+        "FDUSD",
+        "PYUSD",
+        "USDE",
+        "TUSD",
+        "BUSD",
+        "USDP",
+    }
 )
 
 

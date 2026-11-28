@@ -304,6 +304,17 @@ def build_retrieval_rows(matches: Sequence[RetrievedMatch]) -> list[dict[str, st
     return rows
 
 
+def format_chain_display(bundle: CaseBundle) -> str:
+    """Format chain and optional EVM sub-network (``chainid``) for UI presentation."""
+    if bundle.chain == Chain.BITCOIN:
+        return "Bitcoin（比特幣主網）"
+    cid = bundle.evm_chain_id or 1
+    if cid == 1:
+        return "Ethereum Mainnet（以太坊主網｜chainid=1）"
+    net = re.sub(r"[\x00-\x1f\x7f]+", " ", bundle.evm_network or "").strip() or f"EVM Chain {cid}"
+    return f"{net}（chainid={cid}）"
+
+
 def format_nav_breadcrumb(
     results: Sequence[PipelineResult],
     current_index: int,
@@ -321,7 +332,13 @@ def format_nav_breadcrumb(
             addr = res.bundle.target_address
             short = f"{addr[:8]}...{addr[-6:]}" if len(addr) > 16 else addr
             tag = _lookup_tag(addr, user_tags)
-            display = f"{tag.label} ({short})" if tag is not None else short
+            base_disp = f"{tag.label} ({short})" if tag is not None else short
+            cid = res.bundle.evm_chain_id or 1
+            display = (
+                f"[chain:{cid}] {base_disp}"
+                if res.bundle.chain == Chain.ETHEREUM and cid != 1
+                else base_disp
+            )
         else:
             display = "查詢失敗"
         labels.append(f"【{display}】" if idx == clamped else display)
@@ -361,11 +378,16 @@ def build_ui_env(
     llm_provider: str,
     llm_api_key: str,
     llm_model: str = "",
+    evm_chain_id: int | None = None,
 ) -> dict[str, str]:
     """Build an explicit runtime env mapping from active UI session settings."""
+    effective_chain_id = (
+        evm_chain_id if evm_chain_id is not None else base_cfg.data_sources.etherscan_chain_id
+    )
     env_map = {
         "ETHERSCAN_API_KEY": etherscan_api_key.strip(),
         "ETHERSCAN_BASE_URL": base_cfg.data_sources.etherscan_base_url,
+        "ETHERSCAN_CHAIN_ID": str(effective_chain_id),
         "ETHERSCAN_RPS": str(base_cfg.data_sources.etherscan_rps),
         "BLOCKSTREAM_BASE_URL": base_cfg.data_sources.blockstream_base_url,
         "BLOCKSTREAM_RPS": str(base_cfg.data_sources.blockstream_rps),
@@ -530,6 +552,10 @@ def collect_historical_bridge_txs(
     bridged: list[EvmTransfer | BtcTransaction] = []
     for prior in prior_bundles:
         if prior.chain != bundle.chain:
+            continue
+        if bundle.chain == Chain.ETHEREUM and (prior.evm_chain_id or 1) != (
+            bundle.evm_chain_id or 1
+        ):
             continue
         prior_lower = prior.target_address.lower()
         if prior_lower not in allowed_prev_lower or prior_lower == target_lower:

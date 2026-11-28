@@ -252,9 +252,14 @@ def render_report_html(
     template = env.get_template("str_draft.html")
 
     now_utc = generated_at if generated_at is not None else datetime.now(UTC)
-    chain_label = (
-        "Ethereum（以太坊主網）" if bundle.chain == Chain.ETHEREUM else "Bitcoin（比特幣主網）"
-    )
+    if bundle.chain == Chain.BITCOIN:
+        chain_label = "Bitcoin（比特幣主網）"
+    elif (bundle.evm_chain_id or 1) == 1:
+        chain_label = "Ethereum（以太坊主網）"
+    else:
+        clean_net = re.sub(r"[\x00-\x1f\x7f]+", " ", bundle.evm_network or "").strip()
+        net_disp = clean_net or f"EVM Chain {bundle.evm_chain_id}"
+        chain_label = f"EVM 多鏈 — {net_disp} (chainid={bundle.evm_chain_id})"
     return template.render(
         case_id=bundle.case_id,
         chain_label=chain_label,

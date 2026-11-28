@@ -311,6 +311,30 @@
     "coverage": {
       "$ref": "#/$defs/Coverage"
     },
+    "evm_chain_id": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Evm Chain Id"
+    },
+    "evm_network": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Evm Network"
+    },
     "target_address": {
       "title": "Target Address",
       "type": "string"

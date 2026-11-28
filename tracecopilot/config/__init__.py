@@ -2,10 +2,13 @@
 
 from tracecopilot.config.errors import ConfigError
 from tracecopilot.config.settings import (
+    DEFAULT_EVM_CHAINS_PATH,
     DEFAULT_MODELS_PATH,
     DEFAULT_RULES_PATH,
     AppConfig,
     DataSourceConfig,
+    EvmChainsCatalog,
+    EvmChainSpec,
     LLMConfig,
     LLMProviderName,
     LogLevel,
@@ -14,16 +17,21 @@ from tracecopilot.config.settings import (
     RuleConfig,
     RuleEntry,
     load_config,
+    load_evm_chains_catalog,
     load_models_catalog,
     load_rule_config,
+    resolve_evm_chain_spec,
 )
 
 __all__ = [
+    "DEFAULT_EVM_CHAINS_PATH",
     "DEFAULT_MODELS_PATH",
     "DEFAULT_RULES_PATH",
     "AppConfig",
     "ConfigError",
     "DataSourceConfig",
+    "EvmChainSpec",
+    "EvmChainsCatalog",
     "LLMConfig",
     "LLMProviderName",
     "LogLevel",
@@ -32,6 +40,8 @@ __all__ = [
     "RuleConfig",
     "RuleEntry",
     "load_config",
+    "load_evm_chains_catalog",
     "load_models_catalog",
     "load_rule_config",
+    "resolve_evm_chain_spec",
 ]

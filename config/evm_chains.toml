@@ -1,0 +1,84 @@
+# Etherscan API V2 支援之 EVM 公鏈清單（查證日期：2026-11-29）
+# 依 SKILL.md §7：鏈別代碼（chainid）、原生主幣代號與免費層支援狀態集中於設定檔管理，不散落於程式碼中。
+# 免費層（free_tier = true）共用每日 100,000 次與約 3～5 RPS 額度；
+# 標註 free_tier = false 之鏈別於 Etherscan V2 需付費方案 API Key 方可查詢帳戶交易明細。
+
+[[chains]]
+chain_id = 1
+key = "ethereum"
+display_name = "Ethereum Mainnet（以太坊主網）"
+native_symbol = "ETH"
+native_decimals = 18
+free_tier = true
+
+[[chains]]
+chain_id = 137
+key = "polygon"
+display_name = "Polygon PoS（免費層支援）"
+native_symbol = "POL"
+native_decimals = 18
+free_tier = true
+
+[[chains]]
+chain_id = 42161
+key = "arbitrum"
+display_name = "Arbitrum One（免費層支援）"
+native_symbol = "ETH"
+native_decimals = 18
+free_tier = true
+
+[[chains]]
+chain_id = 59144
+key = "linea"
+display_name = "Linea Mainnet（免費層支援）"
+native_symbol = "ETH"
+native_decimals = 18
+free_tier = true
+
+[[chains]]
+chain_id = 534352
+key = "scroll"
+display_name = "Scroll Mainnet（免費層支援）"
+native_symbol = "ETH"
+native_decimals = 18
+free_tier = true
+
+[[chains]]
+chain_id = 5000
+key = "mantle"
+display_name = "Mantle Mainnet（免費層支援）"
+native_symbol = "MNT"
+native_decimals = 18
+free_tier = true
+
+[[chains]]
+chain_id = 56
+key = "bsc"
+display_name = "BNB Smart Chain（需付費方案金鑰）"
+native_symbol = "BNB"
+native_decimals = 18
+free_tier = false
+
+[[chains]]
+chain_id = 8453
+key = "base"
+display_name = "Base Mainnet（需付費方案金鑰）"
+native_symbol = "ETH"
+native_decimals = 18
+free_tier = false
+
+[[chains]]
+chain_id = 10
+key = "optimism"
+display_name = "OP Mainnet（需付費方案金鑰）"
+native_symbol = "ETH"
+native_decimals = 18
+free_tier = false
+
+[[chains]]
+chain_id = 43114
+key = "avalanche"
+display_name = "Avalanche C-Chain（需付費方案金鑰）"
+native_symbol = "AVAX"
+native_decimals = 18
+free_tier = false

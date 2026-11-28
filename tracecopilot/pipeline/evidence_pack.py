@@ -137,10 +137,15 @@ def _build_transactions_csv(
                 peer = tx.to_addr or tx.from_addr
 
             safe_sym = sanitize_token_text(tx.asset_symbol)
+            csv_chain = (
+                bundle.chain.value
+                if (bundle.evm_chain_id or 1) == 1
+                else f"evm:{bundle.evm_chain_id}"
+            )
             writer.writerow(
                 [
                     _csv_safe(bundle.case_id),
-                    bundle.chain.value,
+                    csv_chain,
                     _csv_safe(bundle.target_address),
                     tx.tx_hash,
                     str(tx.log_index) if tx.log_index is not None else "",
@@ -399,12 +404,17 @@ def build_evidence_package(
             )
         )
 
+    manifest_chain = (
+        f"{bundle.chain.value} ({_NEWLINE_RE.sub(' ', bundle.evm_network or 'EVM')}, chainid={bundle.evm_chain_id})"
+        if bundle.chain.value == "ethereum" and (bundle.evm_chain_id or 1) != 1
+        else bundle.chain.value
+    )
     lines = [
         "========================================================================",
         "TraceCopilot 數位證物同一性與雜湊校驗清單（SHA-256 Manifest）",
         "========================================================================",
         f"案件編號（Case ID）      : {case_id}",
-        f"區塊鏈別（Chain）        : {bundle.chain.value}",
+        f"區塊鏈別（Chain）        : {manifest_chain}",
         f"目標查詢地址             : {bundle.target_address}",
         f"規則引擎風險分數         : {result.risk_score or 0} / 100",
         f"納入交易筆數／請求上限   : {bundle.coverage.returned} / {bundle.coverage.requested}",

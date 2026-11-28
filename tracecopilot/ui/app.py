@@ -18,7 +18,15 @@ import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components
 
-from tracecopilot.config import AppConfig, ConfigError, load_config, load_models_catalog
+from tracecopilot.config import (
+    AppConfig,
+    ConfigError,
+    EvmChainSpec,
+    load_config,
+    load_evm_chains_catalog,
+    load_models_catalog,
+    resolve_evm_chain_spec,
+)
 from tracecopilot.domain import CaseBundle, Chain, PipelineResult
 from tracecopilot.pipeline import (
     PRESET_QA_QUESTIONS,
@@ -74,6 +82,7 @@ from tracecopilot.ui.viewmodels import (
     build_transactions_rows,
     build_ui_env,
     collect_historical_bridge_txs,
+    format_chain_display,
     format_coverage_summary,
     format_nav_breadcrumb,
     inject_graph_node_inspector,
@@ -107,11 +116,31 @@ def _list_verified_models(provider: str) -> list[str]:
     return list(dict.fromkeys(m for m in candidates if m and m.upper() != "TODO"))
 
 
+def _load_evm_chain_options() -> tuple[list[str], dict[str, EvmChainSpec], dict[int, str]]:
+    """Load configured Etherscan V2 EVM networks from ``config/evm_chains.toml``."""
+    try:
+        specs = list(load_evm_chains_catalog().chains)
+    except ConfigError:
+        specs = []
+    if not specs:
+        specs = [resolve_evm_chain_spec(1)]
+    labels: list[str] = []
+    by_label: dict[str, EvmChainSpec] = {}
+    label_by_id: dict[int, str] = {}
+    for spec in specs:
+        lbl = f"{spec.display_name} [chainid={spec.chain_id}]"
+        labels.append(lbl)
+        by_label[lbl] = spec
+        label_by_id[spec.chain_id] = lbl
+    return labels, by_label, label_by_id
+
+
 def _open_address_detail_dialog(
     detail: NodeDetailView,
     chain: Chain,
     *,
     data_dir: Path | None = None,
+    evm_chain_id: int | None = None,
 ) -> None:
     @st.dialog("地址詳細資料", width="large")
     def _dialog() -> None:
@@ -205,6 +234,8 @@ def _open_address_detail_dialog(
         ):
             st.session_state["pending_investigate_address"] = detail.node_id
             st.session_state["pending_investigate_chain"] = chain
+            if evm_chain_id is not None:
+                st.session_state["pending_investigate_evm_chain_id"] = evm_chain_id
             st.rerun()
 
     _dialog()
@@ -260,6 +291,7 @@ def _push_navigation_result(next_result: PipelineResult) -> None:
             and next_result.bundle is not None
             and top.bundle.case_id == next_result.bundle.case_id
             and top.bundle.target_address.lower() == next_result.bundle.target_address.lower()
+            and (top.bundle.evm_chain_id or 1) == (next_result.bundle.evm_chain_id or 1)
         )
         if same_case:
             history[-1] = next_result
@@ -287,6 +319,8 @@ def _navigate_history(step: int) -> None:
     if target_res.bundle is not None:
         st.session_state["pending_sync_address"] = target_res.bundle.target_address
         st.session_state["pending_sync_chain"] = target_res.bundle.chain
+        if target_res.bundle.evm_chain_id is not None:
+            st.session_state["pending_sync_evm_chain_id"] = target_res.bundle.evm_chain_id
     st.rerun()
 
 
@@ -339,16 +373,17 @@ def _execute_investigation(
     address: str,
     limit: int,
     upstream_hops: int = 2,
+    evm_chain_id: int = 1,
     etherscan_api_key: str,
     llm_provider: str,
     llm_api_key: str,
     llm_model: str = "",
 ) -> None:
     if not address.strip():
-        st.error("請輸入有效的以太坊或比特幣地址。")
+        st.error("請輸入有效的以太坊（EVM）或比特幣地址。")
         return
     if selected_chain == Chain.ETHEREUM and not etherscan_api_key.strip():
-        st.error("查詢 Ethereum 須先於上方輸入您自己的 Etherscan API Key。")
+        st.error("查詢 EVM 鏈（Ethereum 等）須先於上方輸入您自己的 Etherscan API Key。")
         return
     try:
         runtime_cfg = load_config(
@@ -358,6 +393,7 @@ def _execute_investigation(
                 llm_provider=llm_provider,
                 llm_api_key=llm_api_key,
                 llm_model=llm_model,
+                evm_chain_id=evm_chain_id if selected_chain == Chain.ETHEREUM else 1,
             )
         )
     except ConfigError as exc:
@@ -996,6 +1032,7 @@ def _render_result(
     radar = analyze_behavioral_radar(bundle, data_dir=data_dir)
 
     cov = format_coverage_summary(bundle)
+    st.caption(f"查詢網路：{format_chain_display(bundle)}")
     col1, col2, col3, col4 = st.columns(4)
     col1.metric("規則引擎風險分數", f"{result.risk_score or 0} / 100")
     col2.metric("觸發異常態樣數", len(result.findings))
@@ -1151,6 +1188,7 @@ def _render_result(
                             chosen_detail,
                             bundle.chain,
                             data_dir=data_dir,
+                            evm_chain_id=bundle.evm_chain_id,
                         )
 
     with tab_timeline:
@@ -1179,19 +1217,27 @@ def _render_result(
 
 
 def _render_sidebar(base_cfg: AppConfig) -> tuple[str, str, str, dict[str, AddressTag]]:
+    evm_labels, evm_by_label, evm_label_by_id = _load_evm_chain_options()
+
     pending_sync_addr = st.session_state.pop("pending_sync_address", None)
     pending_sync_chain = st.session_state.pop("pending_sync_chain", None)
+    pending_sync_evm_id = st.session_state.pop("pending_sync_evm_chain_id", None)
     if isinstance(pending_sync_addr, str) and pending_sync_addr.strip():
         st.session_state["target_address_input"] = pending_sync_addr.strip()
     if isinstance(pending_sync_chain, Chain):
         st.session_state["selected_chain_label"] = _CHAIN_LABELS[pending_sync_chain]
+    if isinstance(pending_sync_evm_id, int) and pending_sync_evm_id in evm_label_by_id:
+        st.session_state["selected_evm_network_label"] = evm_label_by_id[pending_sync_evm_id]
 
     pending_addr = st.session_state.pop("pending_investigate_address", None)
     pending_chain = st.session_state.pop("pending_investigate_chain", None)
+    pending_evm_id = st.session_state.pop("pending_investigate_evm_chain_id", None)
     if isinstance(pending_addr, str) and pending_addr.strip():
         st.session_state["target_address_input"] = pending_addr.strip()
     if isinstance(pending_chain, Chain):
         st.session_state["selected_chain_label"] = _CHAIN_LABELS[pending_chain]
+    if isinstance(pending_evm_id, int) and pending_evm_id in evm_label_by_id:
+        st.session_state["selected_evm_network_label"] = evm_label_by_id[pending_evm_id]
 
     default_eth_key = (
         base_cfg.data_sources.etherscan_api_key.get_secret_value()
@@ -1280,10 +1326,32 @@ def _render_sidebar(base_cfg: AppConfig) -> tuple[str, str, str, dict[str, Addre
         st.divider()
         st.header("查詢參數")
         chain_label = st.selectbox(
-            "區塊鏈別（MVP）",
+            "區塊鏈別（EVM 多鏈 ／ Bitcoin）",
             list(_CHAIN_OPTIONS.keys()),
             key="selected_chain_label",
         )
+        selected_evm_chain_id = base_cfg.data_sources.etherscan_chain_id
+        if chain_label == "Ethereum":
+            if (
+                "selected_evm_network_label" not in st.session_state
+                and base_cfg.data_sources.etherscan_chain_id in evm_label_by_id
+            ):
+                st.session_state["selected_evm_network_label"] = evm_label_by_id[
+                    base_cfg.data_sources.etherscan_chain_id
+                ]
+            evm_net_label = st.selectbox(
+                "EVM 網路（Etherscan V2 多鏈）",
+                evm_labels,
+                key="selected_evm_network_label",
+            )
+            chosen_spec = evm_by_label.get(evm_net_label, resolve_evm_chain_spec(1))
+            selected_evm_chain_id = chosen_spec.chain_id
+            if not chosen_spec.free_tier:
+                st.caption(
+                    "提醒：此 EVM 網路於 Etherscan V2 需付費方案 API Key；"
+                    "免費層金鑰可直接查詢 Ethereum、Polygon、Arbitrum、Linea、Scroll、Mantle。"
+                )
+
         address = st.text_input(
             "目標鏈上地址",
             placeholder="0x... 或 bc1q... / 1... / 3...",
@@ -1304,6 +1372,9 @@ def _render_sidebar(base_cfg: AppConfig) -> tuple[str, str, str, dict[str, Addre
             selected_chain = (
                 pending_chain if isinstance(pending_chain, Chain) else _CHAIN_OPTIONS[chain_label]
             )
+            effective_evm_id = (
+                pending_evm_id if isinstance(pending_evm_id, int) else selected_evm_chain_id
+            )
             target_addr = (
                 pending_addr.strip()
                 if isinstance(pending_addr, str) and pending_addr.strip()
@@ -1315,6 +1386,7 @@ def _render_sidebar(base_cfg: AppConfig) -> tuple[str, str, str, dict[str, Addre
                 address=target_addr,
                 limit=limit,
                 upstream_hops=upstream_hops,
+                evm_chain_id=effective_evm_id,
                 etherscan_api_key=etherscan_api_key,
                 llm_provider=llm_provider,
                 llm_api_key=llm_api_key,

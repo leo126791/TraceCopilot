@@ -28,6 +28,28 @@ _FALSE_VALUES: frozenset[str] = frozenset({"0", "false", "no", ""})
 
 DEFAULT_MODELS_PATH = Path("config/models.toml")
 DEFAULT_RULES_PATH = Path("config/rules.toml")
+DEFAULT_EVM_CHAINS_PATH = Path("config/evm_chains.toml")
+
+
+class EvmChainSpec(BaseModel):
+    """Single EVM network specification from ``config/evm_chains.toml``."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    chain_id: int = Field(gt=0)
+    key: str
+    display_name: str
+    native_symbol: str = "ETH"
+    native_decimals: int = Field(default=18, ge=0)
+    free_tier: bool = True
+
+
+class EvmChainsCatalog(BaseModel):
+    """Parsed contents of ``config/evm_chains.toml``."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    chains: tuple[EvmChainSpec, ...] = ()
 
 
 class ProviderModelConfig(BaseModel):
@@ -170,6 +192,46 @@ def load_rule_config(path: Path = DEFAULT_RULES_PATH) -> RuleConfig:
         raise ConfigError(msg) from exc
 
 
+def load_evm_chains_catalog(path: Path = DEFAULT_EVM_CHAINS_PATH) -> EvmChainsCatalog:
+    """Load and validate ``config/evm_chains.toml``."""
+    raw = _load_toml_file(path)
+    try:
+        return EvmChainsCatalog.model_validate(raw)
+    except ValidationError as exc:
+        msg = f"Invalid EVM chains catalog in {path}: {exc}"
+        raise ConfigError(msg) from exc
+
+
+def resolve_evm_chain_spec(
+    chain_id: int,
+    *,
+    path: Path = DEFAULT_EVM_CHAINS_PATH,
+) -> EvmChainSpec:
+    """Resolve ``EvmChainSpec`` for ``chain_id`` from ``config/evm_chains.toml`` with fallback."""
+    if path.is_file():
+        catalog = load_evm_chains_catalog(path)
+        for spec in catalog.chains:
+            if spec.chain_id == chain_id:
+                return spec
+    if chain_id == 1:
+        return EvmChainSpec(
+            chain_id=1,
+            key="ethereum",
+            display_name="Ethereum Mainnet（以太坊主網）",
+            native_symbol="ETH",
+            native_decimals=18,
+            free_tier=True,
+        )
+    return EvmChainSpec(
+        chain_id=chain_id,
+        key=f"evm-{chain_id}",
+        display_name=f"EVM Chain (chainid={chain_id})",
+        native_symbol="ETH",
+        native_decimals=18,
+        free_tier=False,
+    )
+
+
 def _resolve_env(
     env: Mapping[str, str] | None,
     env_file: Path | None,
@@ -192,6 +254,20 @@ def _parse_positive_float(raw: str | None, *, default: float, name: str) -> floa
         parsed = float(raw)
     except ValueError as exc:
         msg = f"{name} must be a positive number."
+        raise ConfigError(msg) from exc
+    if parsed <= 0:
+        msg = f"{name} must be greater than 0."
+        raise ConfigError(msg)
+    return parsed
+
+
+def _parse_positive_int(raw: str | None, *, default: int, name: str) -> int:
+    if raw is None or not raw.strip():
+        return default
+    try:
+        parsed = int(raw)
+    except ValueError as exc:
+        msg = f"{name} must be a positive integer."
         raise ConfigError(msg) from exc
     if parsed <= 0:
         msg = f"{name} must be greater than 0."
@@ -334,6 +410,9 @@ def load_config(
         etherscan_api_key=_optional_secret(values.get("ETHERSCAN_API_KEY")),
         etherscan_base_url=(
             values.get("ETHERSCAN_BASE_URL", "").strip() or "https://api.etherscan.io/v2/api"
+        ),
+        etherscan_chain_id=_parse_positive_int(
+            values.get("ETHERSCAN_CHAIN_ID"), default=1, name="ETHERSCAN_CHAIN_ID"
         ),
         etherscan_rps=_parse_positive_float(
             values.get("ETHERSCAN_RPS"), default=3.0, name="ETHERSCAN_RPS"
