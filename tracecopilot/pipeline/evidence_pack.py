@@ -321,6 +321,22 @@ def _build_alerts_csv(
             ]
         )
 
+    for gs in forensics.gas_seeding_alerts:
+        writer.writerow(
+            [
+                "gas_fee_seeding",
+                "native_gas_before_token_out",
+                "PROVISIONAL" if gs.provisional else "CONFIRMED",
+                _csv_safe(gs.gas_provider),
+                _csv_safe(
+                    f"funded={gs.funded_wallet}; gas={gs.gas_amount_display} -> {gs.token_amount_display}"
+                ),
+                str(1 + len(gs.token_tx_hashes)),
+                _csv_safe(", ".join([gs.gas_tx_hash, *gs.token_tx_hashes[:9]])),
+                _csv_safe(gs.summary_zh),
+            ]
+        )
+
     return buf.getvalue().encode("utf-8-sig")
 
 

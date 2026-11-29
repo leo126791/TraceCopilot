@@ -19,7 +19,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Literal
 from zoneinfo import ZoneInfo
 
-from tracecopilot.domain import BtcTransaction, CaseBundle, Chain, EvmTransfer
+from tracecopilot.domain import BtcTransaction, CaseBundle, Chain, EvmTransfer, Finding
 from tracecopilot.pipeline import (
     AddressTag,
     ArtifactDigest,
@@ -27,6 +27,8 @@ from tracecopilot.pipeline import (
     BtcHeuristicCluster,
     DustPoisonAlert,
     FlowShareItem,
+    ForensicsAnalysis,
+    GasSeedingAlert,
     SuspectedCoinJoinTx,
     WatchlistEntry,
     WatchlistHit,
@@ -470,4 +472,113 @@ def build_behavioral_baseline_rows(
                 "峰值交易 TxHash": m.recent_max_tx_hash,
             }
         )
+    return rows
+
+
+_PATTERN_MOTIVATION_GUIDE: dict[str, tuple[str, str, str]] = {
+    "rapid_aggregation": (
+        "疑似多來源快速歸集（Rapid Aggregation）",
+        "短時間內多個不同外部地址將穩定幣／資產匯入同一地址，常見於收款水房將分散入金集中歸攏以便後續統一調度（亦須排除商戶或活動收款）。",
+        "核對各入金來源是否具共同被害通報背景或集中於特定時段。",
+    ),
+    "fresh_wallet_throughput": (
+        "疑似零歷史新錢包＋大額吞吐（Fresh Burner Wallet）",
+        "創立未滿 24 小時之全新錢包無過往正常使用紀錄即承接大額穩定幣或主幣，常見於一次性免洗轉運節點以降低舊地址歷史關聯暴露。",
+        "查驗首筆礦工費（Gas）來源地址與下一層收款端去向。",
+    ),
+    "pass_through": (
+        "疑似極速快進快出（Pass-Through）",
+        "收款後數分鐘內幾乎全額轉出、留存餘額極低；實務上常見於搶在報案通報、交易所風控或穩定幣發行商（如 USDT／USDC 合約黑名單）凍結前迅速轉移資產控制權。",
+        "計算停留秒數與轉出比例，優先追蹤大額比例流向之下一跳地址。",
+    ),
+    "smurfing": (
+        "疑似多路拆分打散（Smurfing）",
+        "於短時間窗口內將資金拆分為多筆相近金額轉往多個新地址，用以打亂單筆金額特徵、規避單筆監控門檻並墊高人工追蹤成本。",
+        "檢視各拆分接收地址後續是否在交易所入金端或混幣池重新匯合。",
+    ),
+    "peel_chain": (
+        "疑似連續剝離鏈移轉（Peel Chain）",
+        "大額資金沿多跳鏈式前進，每一跳剝離小部分金額至旁支地址、主幹找零持續往後轉移（常見於分批出金或自動化批次付款）。",
+        "區分交易所熱錢包正常批次找零與異常多跳隱匿分流。",
+    ),
+    "baseline_spike_taint": (
+        "疑似 30 日基準線突變＋多層上游混幣／高風險污點",
+        "長期小額固定往來之錢包（疑似養號或休眠帳戶）突然單筆暴增逾 10 倍，且上游 2～3 層溯源涉及混幣池或公開制裁／觀察地址。",
+        "檢視上游污染路徑各跳時間序與客戶近期交易目的合理性（EDD）。",
+    ),
+    "baseline_spike": (
+        "疑似 30 日行為基準線單筆暴增",
+        "近期單筆金額較過去 30 日歷史均額暴增 10 倍以上，顯示錢包使用型態發生顯著改變。",
+        "確認大額資金來源性質及是否與既有業務背景相符。",
+    ),
+}
+
+
+def build_gas_seeding_rows(
+    alerts: Sequence[GasSeedingAlert],
+    *,
+    user_tags: Mapping[str, AddressTag] | None = None,
+) -> list[dict[str, str]]:
+    """Format heuristic Gas-Fee Seeding (mother gas-station wallet) alerts for UI display."""
+    return [
+        {
+            "疑似手續費供應源（Gas Station）": _fmt_addr_tag(a.gas_provider, user_tags),
+            "受資助轉帳地址": _fmt_addr_tag(a.funded_wallet, user_tags),
+            "打入礦工費": a.gas_amount_display,
+            "後續轉出代幣總額": a.token_amount_display,
+            "間隔秒數": f"{a.delay_seconds} 秒",
+            "礦工費 TxHash": a.gas_tx_hash,
+            "狀態": "暫定啟發式（PROVISIONAL）" if a.provisional else "已確認",
+            "成因說明": a.summary_zh,
+        }
+        for a in alerts
+    ]
+
+
+def build_flow_motivation_rows(
+    findings: Sequence[Finding],
+    forensics: ForensicsAnalysis,
+) -> list[dict[str, str]]:
+    """Build plain-language 'Why funds move this way' educational & review guide rows."""
+    rows: list[dict[str, str]] = []
+    seen: set[str] = set()
+
+    for f in findings:
+        if f.pattern in seen or f.pattern not in _PATTERN_MOTIVATION_GUIDE:
+            continue
+        seen.add(f.pattern)
+        title, reason_zh, review_zh = _PATTERN_MOTIVATION_GUIDE[f.pattern]
+        rows.append(
+            {
+                "觸發特徵": title,
+                "為什麼金流會這樣走？（常見實務成因解讀）": reason_zh,
+                "專責人員複核重點": review_zh,
+            }
+        )
+
+    if forensics.gas_seeding_alerts:
+        rows.append(
+            {
+                "觸發特徵": "疑似手續費母錢包打氣（Gas-Fee Seeding）",
+                "為什麼金流會這樣走？（常見實務成因解讀）": (
+                    "新創免洗錢包雖收到 USDT／USDC，但因缺乏原生主鏈幣無法支付合約轉帳手續費，"
+                    "故常由同一組「手續費供應母錢包」先打入小額 ETH／POL（或如實務常見於 Tron 鏈由母錢包派發 TRX 手續費與能量）後立即轉走穩定幣；"
+                    "追蹤該手續費來源往往能串聯同一水房控制之其他免洗錢包。"
+                ),
+                "專責人員複核重點": "檢視該手續費供應地址是否同時資助本案其他中繼或拆分錢包（共源線索）。",
+            }
+        )
+
+    if forensics.watchlist_hits:
+        rows.append(
+            {
+                "觸發特徵": "離線公開制裁／混幣服務清單命中",
+                "為什麼金流會這樣走？（常見實務成因解讀）": (
+                    "資金轉入混幣器（如 Tornado Cash／Sinbad）係利用智能合約大額資金池混合多方存取款，"
+                    "企圖切斷鏈上確定性『輸入→輸出』一對一追蹤鏈條。"
+                ),
+                "專責人員複核重點": "核對涉入公開清單之角色（目標地址本身或上下游對手）、轉入金額佔比與時間序。",
+            }
+        )
+
     return rows

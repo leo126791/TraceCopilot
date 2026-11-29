@@ -17,3 +17,11 @@ provisional = true
 # from Common-Input-Ownership heuristic clustering to avoid false-positive grouping.
 coinjoin_min_distinct_inputs = 3
 coinjoin_min_equal_outputs = 3
+
+[gas_seeding]
+provisional = true
+# Small native coin funding shortly followed by ERC-20 outbound transfer (Gas-Station / Seeding pattern).
+max_eth_seed_amount = "0.8"
+max_other_native_seed_amount = "50"
+min_token_outbound_amount = "100"
+max_delay_minutes = 120

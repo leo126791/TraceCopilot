@@ -59,6 +59,11 @@ class ForensicsThresholds:
     cluster_provisional: bool = True
     coinjoin_min_distinct_inputs: int = 3
     coinjoin_min_equal_outputs: int = 3
+    gas_provisional: bool = True
+    max_eth_seed_amount: Decimal = Decimal("0.8")
+    max_other_native_seed_amount: Decimal = Decimal("50")
+    min_token_outbound_amount: Decimal = Decimal("100")
+    gas_max_delay_minutes: int = 120
 
 
 @dataclass(frozen=True)
@@ -139,6 +144,21 @@ class WatchlistHit:
 
 
 @dataclass(frozen=True)
+class GasSeedingAlert:
+    """Heuristic alert for small native gas funding shortly preceding ERC-20 outflow."""
+
+    gas_provider: str
+    funded_wallet: str
+    gas_tx_hash: str
+    gas_amount_display: str
+    token_tx_hashes: tuple[str, ...]
+    token_amount_display: str
+    delay_seconds: int
+    provisional: bool
+    summary_zh: str
+
+
+@dataclass(frozen=True)
 class ForensicsAnalysis:
     """Aggregated deterministic forensic signals for a ``CaseBundle``."""
 
@@ -152,6 +172,7 @@ class ForensicsAnalysis:
     suspected_coinjoins: tuple[SuspectedCoinJoinTx, ...]
     watchlist_hits: tuple[WatchlistHit, ...]
     checked_watchlist_count: int
+    gas_seeding_alerts: tuple[GasSeedingAlert, ...] = ()
 
 
 def make_tx_filter_key(tx: EvmTransfer | BtcTransaction) -> str:
@@ -195,17 +216,20 @@ def load_forensics_thresholds(path: Path = DEFAULT_FORENSICS_TOML) -> ForensicsT
     dp_map = dp if isinstance(dp, dict) else {}
     bc = raw.get("btc_clustering")
     bc_map = bc if isinstance(bc, dict) else {}
+    gs = raw.get("gas_seeding")
+    gs_map = gs if isinstance(gs, dict) else {}
 
-    evm_dust = Decimal("0.01")
-    raw_evm_dust = dp_map.get("evm_dust_threshold")
-    if isinstance(raw_evm_dust, (str, int)):
-        try:
-            parsed = Decimal(str(raw_evm_dust))
-            if parsed >= Decimal(0):
-                evm_dust = parsed
-        except InvalidOperation:
-            pass
+    def _dec_or(raw_val: object, fallback: str) -> Decimal:
+        if isinstance(raw_val, (str, int)):
+            try:
+                parsed = Decimal(str(raw_val))
+                if parsed >= Decimal(0):
+                    return parsed
+            except InvalidOperation:
+                pass
+        return Decimal(fallback)
 
+    evm_dust = _dec_or(dp_map.get("evm_dust_threshold"), "0.01")
     btc_dust = int(dp_map.get("btc_dust_threshold_sat", 1000))
     prefix_len = max(2, int(dp_map.get("poison_prefix_len", 4)))
     suffix_len = max(2, int(dp_map.get("poison_suffix_len", 4)))
@@ -221,6 +245,11 @@ def load_forensics_thresholds(path: Path = DEFAULT_FORENSICS_TOML) -> ForensicsT
         cluster_provisional=bool(bc_map.get("provisional", True)),
         coinjoin_min_distinct_inputs=cj_in,
         coinjoin_min_equal_outputs=cj_out,
+        gas_provisional=bool(gs_map.get("provisional", True)),
+        max_eth_seed_amount=_dec_or(gs_map.get("max_eth_seed_amount"), "0.8"),
+        max_other_native_seed_amount=_dec_or(gs_map.get("max_other_native_seed_amount"), "50"),
+        min_token_outbound_amount=_dec_or(gs_map.get("min_token_outbound_amount"), "100"),
+        gas_max_delay_minutes=max(1, int(gs_map.get("max_delay_minutes", 120))),
     )
 
 
@@ -819,6 +848,98 @@ def match_sanctions_watchlist(
     return tuple(hits)
 
 
+def detect_gas_fee_seeding(
+    bundle: CaseBundle,
+    thresholds: ForensicsThresholds,
+) -> tuple[GasSeedingAlert, ...]:
+    """Detect small native gas transfers shortly followed by substantial ERC-20 token outflows."""
+    if bundle.chain != Chain.ETHEREUM:
+        return ()
+
+    evm_txs = [
+        tx for tx in bundle.transactions if isinstance(tx, EvmTransfer) and tx.amount > Decimal(0)
+    ]
+    if not evm_txs:
+        return ()
+
+    native_in_by_wallet: dict[str, list[EvmTransfer]] = defaultdict(list)
+    token_out_by_wallet: dict[str, list[EvmTransfer]] = defaultdict(list)
+    display_by_norm: dict[str, str] = {}
+
+    for tx in evm_txs:
+        if tx.to_addr is None:
+            continue
+        f_norm = normalize_watchlist_key(tx.from_addr)
+        t_norm = normalize_watchlist_key(tx.to_addr)
+        display_by_norm.setdefault(f_norm, tx.from_addr)
+        display_by_norm.setdefault(t_norm, tx.to_addr)
+        if f_norm == t_norm:
+            continue
+
+        if tx.asset_contract is None:
+            sym_upper = _sanitize_symbol(tx.asset_symbol).upper()
+            max_seed = (
+                thresholds.max_eth_seed_amount
+                if sym_upper == "ETH"
+                else thresholds.max_other_native_seed_amount
+            )
+            if tx.amount <= max_seed:
+                native_in_by_wallet[t_norm].append(tx)
+        elif tx.amount >= thresholds.min_token_outbound_amount:
+            token_out_by_wallet[f_norm].append(tx)
+
+    max_window_s = thresholds.gas_max_delay_minutes * 60
+    alerts: list[GasSeedingAlert] = []
+
+    for wallet_norm in sorted(set(native_in_by_wallet) & set(token_out_by_wallet)):
+        seeds = sorted(native_in_by_wallet[wallet_norm], key=lambda t: (t.block_time, t.tx_hash))
+        outflows = sorted(token_out_by_wallet[wallet_norm], key=lambda t: (t.block_time, t.tx_hash))
+
+        for seed_tx in seeds:
+            matched_out = [
+                out_tx
+                for out_tx in outflows
+                if 0
+                <= int((out_tx.block_time - seed_tx.block_time).total_seconds())
+                <= max_window_s
+                and normalize_watchlist_key(out_tx.to_addr or "")
+                != normalize_watchlist_key(seed_tx.from_addr)
+            ]
+            if not matched_out:
+                continue
+
+            first_delay = int((matched_out[0].block_time - seed_tx.block_time).total_seconds())
+            delay_min = max(1, (first_delay + 59) // 60) if first_delay > 0 else 0
+            totals_by_sym: dict[str, Decimal] = defaultdict(lambda: Decimal(0))
+            for out_tx in matched_out:
+                totals_by_sym[_sanitize_symbol(out_tx.asset_symbol)] += out_tx.amount
+            token_disp = " + ".join(f"{amt} {sym}" for sym, amt in sorted(totals_by_sym.items()))
+            gas_sym = _sanitize_symbol(seed_tx.asset_symbol)
+            gas_disp = f"{seed_tx.amount} {gas_sym}"
+            token_hashes = tuple(dict.fromkeys(t.tx_hash for t in matched_out))
+
+            alerts.append(
+                GasSeedingAlert(
+                    gas_provider=seed_tx.from_addr,
+                    funded_wallet=display_by_norm[wallet_norm],
+                    gas_tx_hash=seed_tx.tx_hash,
+                    gas_amount_display=gas_disp,
+                    token_tx_hashes=token_hashes,
+                    token_amount_display=token_disp,
+                    delay_seconds=first_delay,
+                    provisional=thresholds.gas_provisional,
+                    summary_zh=(
+                        f"地址收受外部小額原生礦工費（{gas_disp}）後約 {delay_min} 分鐘內即轉出代幣（{token_disp}），"
+                        "呈現疑似「手續費母錢包打氣（Gas-Fee Seeding）」特徵（實務上免洗錢包無主鏈幣付 Gas，"
+                        "常由固定母錢包派發小額 ETH／POL 或於 Tron 鏈派發 TRX 手續費後立即移轉穩定幣；啟發式提示，供專責人員複核共源關聯）。"
+                    ),
+                )
+            )
+            break
+
+    return tuple(alerts)
+
+
 def run_forensics_analysis(
     bundle: CaseBundle,
     *,
@@ -837,6 +958,7 @@ def run_forensics_analysis(
     )
     chain_watchlist_count = sum(1 for e in active_watchlist if e.chain == bundle.chain.value)
     hits = match_sanctions_watchlist(bundle, active_watchlist)
+    gas_alerts = detect_gas_fee_seeding(bundle, active_thresholds)
 
     return ForensicsAnalysis(
         dust_poison_alerts=dust_alerts,
@@ -849,4 +971,5 @@ def run_forensics_analysis(
         suspected_coinjoins=coinjoins,
         watchlist_hits=hits,
         checked_watchlist_count=chain_watchlist_count,
+        gas_seeding_alerts=gas_alerts,
     )

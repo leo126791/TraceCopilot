@@ -7,6 +7,7 @@ from tracecopilot.detect import (
     DustPoisonAlert,
     FlowShareItem,
     ForensicsAnalysis,
+    GasSeedingAlert,
     SuspectedCoinJoinTx,
     UpstreamTaintMatch,
     WatchlistEntry,
@@ -16,6 +17,14 @@ from tracecopilot.detect import (
     normalize_watchlist_key,
 )
 from tracecopilot.llm import RetrievalSummary, RetrievedMatch
+from tracecopilot.pipeline.benchmarks import (
+    BENCHMARK_CASES,
+    BenchmarkCaseSpec,
+    BenchmarkLoadResult,
+    BenchmarkStep,
+    load_benchmark_case,
+    merge_demo_and_user_tags,
+)
 from tracecopilot.pipeline.evidence_pack import (
     ArtifactDigest,
     EvidencePackage,
@@ -47,18 +56,23 @@ from tracecopilot.pipeline.watchlist import (
 )
 
 __all__ = [
+    "BENCHMARK_CASES",
     "PRESET_QA_QUESTIONS",
     "TAG_CATEGORIES",
     "AddressTag",
     "ArtifactDigest",
     "AssetBaselineMetric",
     "BehavioralRadarSummary",
+    "BenchmarkCaseSpec",
+    "BenchmarkLoadResult",
+    "BenchmarkStep",
     "BtcHeuristicCluster",
     "CaseQAResponse",
     "DustPoisonAlert",
     "EvidencePackage",
     "FlowShareItem",
     "ForensicsAnalysis",
+    "GasSeedingAlert",
     "RetrievalSummary",
     "RetrievedMatch",
     "SuspectedCoinJoinTx",
@@ -75,10 +89,12 @@ __all__ = [
     "delete_custom_watchlist_address",
     "list_saved_cases",
     "load_address_tags",
+    "load_benchmark_case",
     "load_case_result",
     "load_custom_watchlist",
     "load_ofac_watchlist",
     "make_tx_filter_key",
+    "merge_demo_and_user_tags",
     "normalize_tag_key",
     "normalize_watchlist_key",
     "retrieve_case_references",

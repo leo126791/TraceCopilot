@@ -29,10 +29,12 @@ from tracecopilot.config import (
 )
 from tracecopilot.domain import CaseBundle, Chain, PipelineResult
 from tracecopilot.pipeline import (
+    BENCHMARK_CASES,
     PRESET_QA_QUESTIONS,
     TAG_CATEGORIES,
     AddressTag,
     BehavioralRadarSummary,
+    BenchmarkLoadResult,
     CaseQAResponse,
     ForensicsAnalysis,
     RetrievalSummary,
@@ -45,9 +47,11 @@ from tracecopilot.pipeline import (
     delete_custom_watchlist_address,
     list_saved_cases,
     load_address_tags,
+    load_benchmark_case,
     load_case_result,
     load_custom_watchlist,
     load_ofac_watchlist,
+    merge_demo_and_user_tags,
     retrieve_case_references,
     run_investigation,
     upsert_address_tag,
@@ -62,7 +66,9 @@ from tracecopilot.ui.forensic_views import (
     build_custom_watchlist_rows,
     build_digest_rows,
     build_dust_poison_rows,
+    build_flow_motivation_rows,
     build_flow_share_rows,
+    build_gas_seeding_rows,
     build_timeline_view,
     build_watchlist_hit_rows,
     filter_case_transactions,
@@ -601,6 +607,20 @@ def _render_watchlist_and_poison_section(
                 )
 
     st.divider()
+    st.subheader("疑似手續費母錢包打氣（Gas-Fee Seeding 啟發式偵測）")
+    if forensics.gas_seeding_alerts:
+        st.warning(
+            f"檢出 {len(forensics.gas_seeding_alerts)} 筆「先收受外部小額原生礦工費 → 隨即轉出大額代幣」之手續費打氣特徵（PROVISIONAL）："
+        )
+        st.dataframe(
+            pd.DataFrame(build_gas_seeding_rows(forensics.gas_seeding_alerts, user_tags=user_tags)),
+            use_container_width=True,
+            hide_index=True,
+        )
+    else:
+        st.caption("本查詢範圍內未檢出明顯之外部小額礦工費打氣後立即轉出代幣特徵。")
+
+    st.divider()
     st.subheader("地址投毒與零元／粉塵轉帳雜訊偵測（Address Poisoning / Dusting）")
     if forensics.dust_poison_alerts:
         st.warning(
@@ -1007,6 +1027,43 @@ def _render_dynamic_behavior_section(
         st.dataframe(pd.DataFrame(baseline_rows), use_container_width=True, hide_index=True)
 
 
+def _render_benchmark_walkthrough_banner(bench: BenchmarkLoadResult) -> None:
+    """Render step-by-step fund-flow motivation guide and Ground-Truth self-check table."""
+    spec = bench.spec
+    if bench.all_checks_passed:
+        st.success(
+            f"【標竿驗證案例｜系統自我檢核全數通過】{spec.display_title} — "
+            "所有預期偵測規則、手續費打氣提示、離線清單比對與確定性證據核對（Grounding）100% 吻合。"
+        )
+    else:
+        st.warning(f"【標竿驗證案例】{spec.display_title}（部分檢核項目待確認）")
+
+    st.info(spec.narrative_zh)
+    st.caption(f"資料來源與合規聲明：{spec.data_origin_notice}")
+
+    with st.expander(
+        "展開檢視：逐跳金流成因導覽（為什麼錢會這樣流？）＆ 系統標準答案驗證表", expanded=True
+    ):
+        step_rows = [
+            {
+                "階段": s.step_no,
+                "鏈上行為階段": s.stage_title,
+                "金流軌跡摘要": s.flow_summary,
+                "為什麼要這樣轉？（實務原因白話解說）": s.why_it_moves,
+            }
+            for s in spec.walkthrough_steps
+        ]
+        st.write("**1. 逐跳金流因果拆解（對應「資金流向圖譜」分頁之角色標籤節點）**")
+        st.dataframe(pd.DataFrame(step_rows), use_container_width=True, hide_index=True)
+
+        st.write("**2. 系統正確性自我驗證表（Expected Ground Truth vs. 系統即時運算結果）**")
+        st.dataframe(
+            pd.DataFrame(list(bench.verification_rows)),
+            use_container_width=True,
+            hide_index=True,
+        )
+
+
 def _render_result(
     result: PipelineResult,
     *,
@@ -1016,7 +1073,20 @@ def _render_result(
     llm_model: str = "",
     user_tags: dict[str, AddressTag] | None = None,
 ) -> None:
-    _render_navigation_bar(user_tags=user_tags)
+    bench_map = st.session_state.get("benchmark_by_case_id", {})
+    active_bench: BenchmarkLoadResult | None = None
+    if result.bundle is not None and isinstance(bench_map, dict):
+        candidate_bench = bench_map.get(result.bundle.case_id)
+        if isinstance(candidate_bench, BenchmarkLoadResult):
+            active_bench = candidate_bench
+
+    effective_tags = (
+        merge_demo_and_user_tags(user_tags, active_bench.demo_tags)
+        if active_bench is not None
+        else user_tags
+    )
+
+    _render_navigation_bar(user_tags=effective_tags)
 
     if result.status == "failed":
         st.error("本次查詢無法完成，請檢視下列錯誤說明：")
@@ -1044,6 +1114,8 @@ def _render_result(
         st.info(
             "目前檢視模式：首筆／案發初期交易視窗（sort=asc，由錢包創立首筆交易往後擷取，可避開事後垃圾空投與粉塵干擾）。"
         )
+    if active_bench is not None:
+        _render_benchmark_walkthrough_banner(active_bench)
     col1, col2, col3, col4 = st.columns(4)
     col1.metric("規則引擎風險分數", f"{result.risk_score or 0} / 100")
     col2.metric("觸發異常態樣數", len(result.findings))
@@ -1078,13 +1150,21 @@ def _render_result(
         else:
             st.info("依目前設定之確定性規則，本查詢範圍內未觸發異常態樣。")
 
+        motivation_rows = build_flow_motivation_rows(result.findings, forensics)
+        if motivation_rows:
+            st.subheader("鏈上金流成因解讀（為什麼資金會這樣移動？）")
+            st.caption(
+                "將本案檢出之鏈上結構與動態特徵，對照實務常見資金調度動機（如手續費母錢包打氣、防凍結快進快出、拆分規避門檻與混幣切斷追蹤），供專責人員快速掌握脈絡。"
+            )
+            st.dataframe(pd.DataFrame(motivation_rows), use_container_width=True, hide_index=True)
+
         _render_dynamic_behavior_section(result, radar, render_top_alerts=False)
 
         _render_watchlist_and_poison_section(
             bundle,
             forensics,
             data_dir=data_dir,
-            user_tags=user_tags,
+            user_tags=effective_tags,
         )
 
         st.divider()
@@ -1158,7 +1238,7 @@ def _render_result(
             bundle,
             result.findings,
             previous_addresses=history_addrs,
-            user_tags=user_tags,
+            user_tags=effective_tags,
             bridge_transactions=bridge_txs,
         )
         if result.graph_html_path and Path(result.graph_html_path).is_file():
@@ -1203,10 +1283,10 @@ def _render_result(
                         )
 
     with tab_timeline:
-        _render_timeline_and_exposure_tab(bundle, forensics, user_tags=user_tags)
+        _render_timeline_and_exposure_tab(bundle, forensics, user_tags=effective_tags)
 
     with tab_txs:
-        _render_filtered_transactions_tab(bundle, forensics, user_tags=user_tags)
+        _render_filtered_transactions_tab(bundle, forensics, user_tags=effective_tags)
 
     with tab_qa:
         _render_case_qa_tab(
@@ -1219,7 +1299,7 @@ def _render_result(
         )
 
     with tab_pdf:
-        _render_evidence_pack_tab(result, forensics, user_tags=user_tags)
+        _render_evidence_pack_tab(result, forensics, user_tags=effective_tags)
 
     st.divider()
     if bundle.chain == Chain.ETHEREUM:
@@ -1412,6 +1492,26 @@ def _render_sidebar(base_cfg: AppConfig) -> tuple[str, str, str, dict[str, Addre
             )
 
         st.divider()
+        st.subheader("經典標竿驗證案例（一鍵載入導覽，免 API Key）")
+        st.caption(
+            "內建有明確預期答案之標準案例（含典型假投資／殺豬盤水房、30 日養號突變與 Ronin 案發初期精簡版），"
+            "可一鍵驗證系統規則與證據核對，並對照逐跳金流成因。"
+        )
+        bench_by_title = {spec.display_title: spec for spec in BENCHMARK_CASES}
+        chosen_bench_title = st.selectbox(
+            "選擇標竿教學／驗證案例",
+            list(bench_by_title.keys()),
+            key="selected_benchmark_title",
+        )
+        if st.button("載入標竿驗證案例", use_container_width=True, key="load_benchmark_btn"):
+            chosen_bench_spec = bench_by_title[chosen_bench_title]
+            loaded_bench = load_benchmark_case(chosen_bench_spec.key, base_cfg)
+            stored_benches = dict(st.session_state.get("benchmark_by_case_id", {}))
+            stored_benches[loaded_bench.spec.case_id] = loaded_bench
+            st.session_state["benchmark_by_case_id"] = stored_benches
+            _push_navigation_result(loaded_bench.result)
+
+        st.divider()
         st.subheader("本機已保存案件（data/cases/）")
         saved_paths = list_saved_cases(base_cfg.data_dir)
         if saved_paths:
@@ -1513,7 +1613,10 @@ def main() -> None:
             user_tags=user_tags,
         )
     else:
-        st.info("請於左側自行輸入所需 API Key 與目標地址執行分析，或載入本機已保存案件。")
+        st.info(
+            "請於左側點選「載入標竿驗證案例」（推薦先看『典型假投資／殺豬盤水房四階段金流』，免 API Key 即可檢視完整圖譜與金流成因導覽），"
+            "或輸入真實鏈上地址與所需 API Key 執行分析。"
+        )
         st.caption(FIXED_FOOTER_DISCLAIMER)
 
 
