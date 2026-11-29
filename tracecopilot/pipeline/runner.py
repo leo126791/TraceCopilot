@@ -58,6 +58,7 @@ def run_investigation(
     retry_wait_s: float = 0.5,
     lookup_first_seen: bool = False,
     upstream_hops: int = 1,
+    sort_order: Literal["desc", "asc"] = "desc",
     on_stage: Callable[[str], None] | None = None,
 ) -> PipelineResult:
     """Execute ingest -> detect -> llm -> grounding -> graph -> report with degradation."""
@@ -81,6 +82,7 @@ def run_investigation(
             retry_wait_s=retry_wait_s,
             lookup_first_seen=lookup_first_seen,
             upstream_hops=upstream_hops,
+            sort_order=sort_order,
         )
     except (ConfigError, IngestError) as exc:
         warnings.append(f"資料擷取失敗：{exc}")

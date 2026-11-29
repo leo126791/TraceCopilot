@@ -8,8 +8,10 @@ rate limits (Etherscan V2 / Blockstream Esplora).
 from __future__ import annotations
 
 from collections import defaultdict
+from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
+from typing import Literal
 
 from tracecopilot.config import DataSourceConfig
 from tracecopilot.domain import BtcTransaction, CaseBundle, Chain, EvmTransfer, TransactionRecord
@@ -75,6 +77,36 @@ def _rank_inbound_senders(
     return selected
 
 
+def _latest_outbound_time_from_peer(
+    transactions: list[TransactionRecord],
+    peer_norm: str,
+    recipient_norms: set[str],
+) -> datetime | None:
+    """Return latest timestamp at which ``peer_norm`` funded ``recipient_norms``."""
+    times: list[datetime] = []
+    for tx in transactions:
+        if tx.block_time is None:
+            continue
+        if isinstance(tx, EvmTransfer):
+            if (
+                tx.to_addr is not None
+                and _norm_key(tx.from_addr) == peer_norm
+                and _norm_key(tx.to_addr) in recipient_norms
+            ):
+                times.append(tx.block_time)
+        elif isinstance(tx, BtcTransaction):
+            has_peer_in = any(
+                leg.address is not None and _norm_key(leg.address) == peer_norm for leg in tx.inputs
+            )
+            has_recip_out = any(
+                leg.address is not None and _norm_key(leg.address) in recipient_norms
+                for leg in tx.outputs
+            )
+            if has_peer_in and has_recip_out:
+                times.append(tx.block_time)
+    return max(times) if times else None
+
+
 def enrich_bundle_with_upstream_hops(
     bundle: CaseBundle,
     cfg: DataSourceConfig,
@@ -84,6 +116,7 @@ def enrich_bundle_with_upstream_hops(
     top_senders_per_hop: int = 3,
     per_hop_limit: int = 20,
     retry_wait_s: float = 0.5,
+    sort_order: Literal["desc", "asc"] = "desc",
 ) -> CaseBundle:
     """Fetch bounded upstream funding hops (Hop 2..``upstream_hops``) into ``bundle``.
 
@@ -143,11 +176,24 @@ def enrich_bundle_with_upstream_hops(
         for peer_addr in candidates:
             peer_norm = _norm_key(peer_addr)
             visited.add(peer_norm)
+            peer_cutoff_time = _latest_outbound_time_from_peer(
+                all_txs,
+                peer_norm,
+                current_frontier,
+            )
             try:
                 if eth_client is not None:
-                    peer_bundle = eth_client.fetch_case(peer_addr, limit=per_hop_limit)
+                    peer_bundle = eth_client.fetch_case(
+                        peer_addr,
+                        limit=per_hop_limit,
+                        sort_order=sort_order,
+                    )
                 elif btc_client is not None:
-                    peer_bundle = btc_client.fetch_case(peer_addr, limit=per_hop_limit)
+                    peer_bundle = btc_client.fetch_case(
+                        peer_addr,
+                        limit=per_hop_limit,
+                        sort_order=sort_order,
+                    )
                 else:
                     continue
             except IngestError:
@@ -157,8 +203,14 @@ def enrich_bundle_with_upstream_hops(
             inspected_peers.append(peer_addr)
             next_frontier.add(peer_norm)
 
-            # Retain only inbound transfers funding peer_addr to keep bundle focused on upstream taint.
+            # Retain only inbound transfers funding peer_addr that did not occur AFTER peer paid downstream.
             for p_tx in peer_bundle.transactions:
+                if (
+                    peer_cutoff_time is not None
+                    and p_tx.block_time is not None
+                    and p_tx.block_time > peer_cutoff_time
+                ):
+                    continue
                 if isinstance(p_tx, EvmTransfer):
                     if p_tx.to_addr is None or _norm_key(p_tx.to_addr) != peer_norm:
                         continue

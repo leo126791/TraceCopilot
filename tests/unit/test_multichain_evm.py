@@ -28,7 +28,13 @@ from tracecopilot.config import (
 )
 from tracecopilot.detect import FreshWalletThroughputDetector
 from tracecopilot.domain import CaseBundle, Chain, Coverage, EvmTransfer, PipelineResult, Provenance
-from tracecopilot.ingest import EtherscanClient, UpstreamAPIError, enrich_bundle_with_upstream_hops
+from tracecopilot.ingest import (
+    BlockstreamClient,
+    EtherscanClient,
+    UpstreamAPIError,
+    enrich_bundle_with_upstream_hops,
+    ingest_address,
+)
 from tracecopilot.pipeline import analyze_case_forensics, build_evidence_package
 from tracecopilot.report import render_report_html
 from tracecopilot.ui import (
@@ -396,3 +402,218 @@ def test_cross_evm_isolation_report_evidence_pack_and_ui_selector(
     assert captured_chain_ids == [56]
     assert any("需付費方案 API Key" in cap for cap in fake_st.captions)
     assert any("Arbitrum One" in cap for cap in fake_st.captions)
+
+
+@responses.activate
+def test_sort_asc_inception_window_bypasses_post_hoc_spam_and_upstream_future_noise(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify sort_order='asc' captures true genesis flows (e.g. 2022 incident onset),
+    does NOT let later ERC-20 spam evict earliest native ETH transfers during truncation,
+    and filters out upstream transfers occurring after peer paid target.
+    """
+    t_2022_genesis = datetime(2022, 3, 23, 13, 16, 0, tzinfo=UTC)
+    t_2022_split1 = t_2022_genesis + timedelta(hours=1)
+    t_2022_split2 = t_2022_genesis + timedelta(hours=2)
+    t_2026_spam = datetime(2026, 10, 1, 0, 0, 0, tzinfo=UTC)
+
+    def _asc_eth_cb(request: Any) -> tuple[int, dict[str, str], str]:
+        q = {k: v[0] for k, v in parse_qs(urlparse(str(request.url)).query).items()}
+        assert q.get("sort") == "asc"
+        addr = q.get("address", "").lower()
+        action = q.get("action", "")
+
+        if addr == TARGET_ADDR and action == "txlist":
+            return (
+                200,
+                {"Content-Type": "application/json"},
+                json.dumps(
+                    {
+                        "status": "1",
+                        "message": "OK",
+                        "result": [
+                            {
+                                "hash": "0x" + "1" * 64,
+                                "from": PEER_ADDR,
+                                "to": TARGET_ADDR,
+                                "value": "173600000000000000000000",  # 173,600 ETH genesis inflow
+                                "timeStamp": str(int(t_2022_genesis.timestamp())),
+                            },
+                            {
+                                "hash": "0x" + "2" * 64,
+                                "from": TARGET_ADDR,
+                                "to": UPSTREAM_ADDR,
+                                "value": "50000000000000000000000",  # 50,000 ETH split
+                                "timeStamp": str(int(t_2022_split1.timestamp())),
+                            },
+                        ],
+                    }
+                ),
+            )
+        if addr == TARGET_ADDR and action == "tokentx":
+            # 1 real 2022 USDC transfer + 2 post-hoc 2026 spam ERC-20 transfers!
+            return (
+                200,
+                {"Content-Type": "application/json"},
+                json.dumps(
+                    {
+                        "status": "1",
+                        "message": "OK",
+                        "result": [
+                            {
+                                "hash": "0x" + "3" * 64,
+                                "logIndex": "0",
+                                "from": PEER_ADDR,
+                                "to": TARGET_ADDR,
+                                "value": "25500000000000",  # 25,500,000 USDC in 2022
+                                "tokenDecimal": "6",
+                                "tokenSymbol": "USDC",
+                                "contractAddress": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+                                "timeStamp": str(int(t_2022_split2.timestamp())),
+                            },
+                            {
+                                "hash": "0x" + "8" * 64,
+                                "logIndex": "0",
+                                "from": UPSTREAM_ADDR,
+                                "to": TARGET_ADDR,
+                                "value": "999000000",
+                                "tokenDecimal": "6",
+                                "tokenSymbol": "SPAM2026",
+                                "contractAddress": "0x" + "9" * 40,
+                                "timeStamp": str(int(t_2026_spam.timestamp())),
+                            },
+                        ],
+                    }
+                ),
+            )
+        if addr == PEER_ADDR and action == "txlist":
+            # 1 upstream funding before t_2022_genesis (kept) + 1 future 2026 tx (must be excluded!)
+            return (
+                200,
+                {"Content-Type": "application/json"},
+                json.dumps(
+                    {
+                        "status": "1",
+                        "message": "OK",
+                        "result": [
+                            {
+                                "hash": "0x" + "4" * 64,
+                                "from": UPSTREAM_ADDR,
+                                "to": PEER_ADDR,
+                                "value": "10000000000000000000",
+                                "timeStamp": str(
+                                    int((t_2022_genesis - timedelta(minutes=30)).timestamp())
+                                ),
+                            },
+                            {
+                                "hash": "0x" + "9" * 64,
+                                "from": UPSTREAM_ADDR,
+                                "to": PEER_ADDR,
+                                "value": "10000000000000000000",
+                                "timeStamp": str(int(t_2026_spam.timestamp())),
+                            },
+                        ],
+                    }
+                ),
+            )
+        return (
+            200,
+            {"Content-Type": "application/json"},
+            json.dumps({"status": "0", "message": "No transactions found", "result": []}),
+        )
+
+    responses.add_callback(responses.GET, ETH_URL, callback=_asc_eth_cb)
+
+    # With limit=3 and sort_order='asc', the 2026 spam ERC-20 MUST be dropped while all 3 2022 txs stay!
+    bundle = ingest_address(
+        Chain.ETHEREUM,
+        TARGET_ADDR,
+        _ds_cfg(1),
+        data_dir=tmp_path,
+        limit=3,
+        retry_wait_s=0.0,
+        upstream_hops=2,
+        sort_order="asc",
+    )
+    assert bundle.case_id.endswith("-asc")
+    assert bundle.coverage.first_seen_utc == t_2022_genesis
+    assert any(n.startswith("window_order=asc") for n in bundle.coverage.notes)
+    hashes = {t.tx_hash for t in bundle.transactions}
+    assert {"0x" + "1" * 64, "0x" + "2" * 64, "0x" + "3" * 64, "0x" + "4" * 64} == hashes
+    assert "0x" + "8" * 64 not in hashes
+    assert "0x" + "9" * 64 not in hashes
+
+    # FreshWalletThroughputDetector immediately fires (+45) on the 2022 inception window!
+    fresh = FreshWalletThroughputDetector().detect(bundle, DEFAULT_RULES)
+    assert len(fresh) == 1
+    assert fresh[0].score_contribution == 45
+
+    # Bitcoin bounded sort_order='asc' scan
+    btc_addr = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4"
+    responses.add(
+        responses.GET,
+        f"https://blockstream.info/api/address/{btc_addr}/txs",
+        json=[
+            {
+                "txid": "b" * 64,
+                "status": {"confirmed": True, "block_time": int(t_2026_spam.timestamp())},
+                "vin": [{"prevout": {"scriptpubkey_address": btc_addr, "value": 1000}}],
+                "vout": [{"scriptpubkey_address": btc_addr, "value": 900}],
+            },
+            {
+                "txid": "a" * 64,
+                "status": {"confirmed": True, "block_time": int(t_2022_genesis.timestamp())},
+                "vin": [{"prevout": {"scriptpubkey_address": btc_addr, "value": 500000}}],
+                "vout": [{"scriptpubkey_address": btc_addr, "value": 490000}],
+            },
+        ],
+        status=200,
+    )
+    btc_asc = BlockstreamClient(_ds_cfg(1), data_dir=tmp_path, retry_wait_s=0.0).fetch_case(
+        btc_addr,
+        limit=1,
+        sort_order="asc",
+    )
+    assert btc_asc.case_id.endswith("-asc")
+    assert [t.tx_hash for t in btc_asc.transactions] == ["a" * 64]
+    assert btc_asc.coverage.first_seen_utc == t_2022_genesis
+
+    # UI sidebar forwards sort_order='asc' and renders the asc info banner
+    app_cfg = AppConfig(
+        data_sources=_ds_cfg(1),
+        llm=LLMConfig(provider="none"),
+        rules=DEFAULT_RULES,
+        data_dir=tmp_path,
+    )
+    asc_res = PipelineResult(status="ok", bundle=bundle, findings=fresh, risk_score=45)
+    seen_sort: list[str] = []
+
+    def _fake_run_asc(
+        _chain: Chain,
+        _addr: str,
+        _cfg: AppConfig,
+        *,
+        sort_order: str = "desc",
+        **_kw: Any,
+    ) -> PipelineResult:
+        seen_sort.append(sort_order)
+        return asc_res
+
+    monkeypatch.setattr(ui_app, "load_base_config", lambda: app_cfg)
+    monkeypatch.setattr(ui_app, "run_investigation", _fake_run_asc)
+
+    fake_st = _FakeStreamlit(
+        chain_choice="Ethereum",
+        address_input=TARGET_ADDR,
+        etherscan_key_input="user-eth-val",
+        clicked_buttons={"執行鏈上金流分析"},
+    )
+    fake_st.session_state["selected_sort_order_label"] = (
+        "首筆／案發初期視窗（由舊到新，查歷史事件／避開事後空投）"
+    )
+    monkeypatch.setattr(ui_app, "st", fake_st)
+    ui_app.main()
+
+    assert seen_sort == ["asc"]
+    assert any("首筆／案發初期交易視窗" in info for info in fake_st.infos)

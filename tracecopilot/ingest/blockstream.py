@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from tracecopilot.config import DataSourceConfig
 from tracecopilot.domain import BtcLeg, BtcTransaction, CaseBundle, Chain, Coverage, Provenance
@@ -94,15 +94,20 @@ class BlockstreamClient:
         *,
         limit: int = 25,
         case_id: str | None = None,
+        sort_order: Literal["desc", "asc"] = "desc",
     ) -> CaseBundle:
-        """Fetch recent Bitcoin transactions (mempool + confirmed pagination) as a ``CaseBundle``."""
+        """Fetch Bitcoin transactions (newest ``desc`` or bounded earliest ``asc`` scan)."""
         canonical_addr = validate_btc_address(address)
         base_url = self._cfg.blockstream_base_url.rstrip("/")
         source_api = "blockstream_esplora:address_txs"
 
         notes: list[str] = []
+        if sort_order == "asc":
+            notes.append("window_order=asc（首筆／案發初期交易視窗，由舊到新擷取）")
         complete = True
+        pagination_failed = False
         by_hash: dict[str, BtcTransaction] = {}
+        scan_budget = max(limit * 6, 150) if sort_order == "asc" else limit
 
         first_url = f"{base_url}/address/{canonical_addr}/txs"
         first_rows: list[dict[str, Any]] = self._http.get_json(
@@ -124,7 +129,7 @@ class BlockstreamClient:
 
         # Paginate confirmed chain pages when more items are requested and page was full.
         while (
-            len(by_hash) < limit
+            len(by_hash) < scan_budget
             and confirmed_on_page >= _CONFIRMED_PAGE_SIZE
             and last_confirmed_txid is not None
         ):
@@ -135,11 +140,13 @@ class BlockstreamClient:
                     validate_json=_validate_tx_list,
                 )
             except IngestError as exc:
+                pagination_failed = True
                 complete = False
                 notes.append(f"partial data: pagination stopped ({type(exc).__name__})")
                 break
 
             if not page_rows:
+                confirmed_on_page = 0
                 break
 
             page_ref, page_fetched = save_raw_payload(
@@ -161,23 +168,53 @@ class BlockstreamClient:
                     confirmed_on_page += 1
                     last_confirmed_txid = tx.tx_hash
 
+        reached_genesis = (not pagination_failed) and (confirmed_on_page < _CONFIRMED_PAGE_SIZE)
         ordered = list(by_hash.values())
-        ordered.sort(
-            key=lambda t: (
-                1 if not t.confirmed else 0,
-                t.block_time.timestamp() if t.block_time is not None else float("inf"),
-                t.tx_hash,
-            ),
-            reverse=True,
-        )
 
-        if len(ordered) > limit:
-            ordered = ordered[:limit]
-            complete = False
-            notes.append(f"transactions truncated to limit={limit}")
-        elif confirmed_on_page >= _CONFIRMED_PAGE_SIZE and len(ordered) >= limit:
-            complete = False
-            notes.append("additional confirmed history pages may exist")
+        if sort_order == "asc":
+            if not reached_genesis:
+                complete = False
+                notes.append(
+                    f"blockstream esplora lacks native sort=asc; bounded scan inspected newest {len(ordered)} tx(s)"
+                )
+            ordered.sort(
+                key=lambda t: (
+                    1 if not t.confirmed else 0,
+                    t.block_time.timestamp() if t.block_time is not None else float("inf"),
+                    t.tx_hash,
+                ),
+                reverse=False,
+            )
+            earliest_btc = next((t.block_time for t in ordered if t.block_time is not None), None)
+            if len(ordered) > limit:
+                ordered = ordered[:limit]
+                complete = False
+                notes.append(f"earliest transactions truncated to limit={limit}")
+            ordered.sort(
+                key=lambda t: (
+                    1 if not t.confirmed else 0,
+                    t.block_time.timestamp() if t.block_time is not None else float("inf"),
+                    t.tx_hash,
+                ),
+                reverse=True,
+            )
+        else:
+            earliest_btc = None
+            ordered.sort(
+                key=lambda t: (
+                    1 if not t.confirmed else 0,
+                    t.block_time.timestamp() if t.block_time is not None else float("inf"),
+                    t.tx_hash,
+                ),
+                reverse=True,
+            )
+            if len(ordered) > limit:
+                ordered = ordered[:limit]
+                complete = False
+                notes.append(f"transactions truncated to limit={limit}")
+            elif confirmed_on_page >= _CONFIRMED_PAGE_SIZE and len(ordered) >= limit:
+                complete = False
+                notes.append("additional confirmed history pages may exist")
 
         unconfirmed_count = sum(1 for t in ordered if not t.confirmed)
         if unconfirmed_count > 0:
@@ -186,8 +223,18 @@ class BlockstreamClient:
         times = [t.block_time for t in ordered if t.block_time is not None]
         oldest_time = min(times) if times else None
         newest_time = max(times) if times else None
+        first_seen_utc = (
+            (earliest_btc or oldest_time)
+            if (sort_order == "asc" and reached_genesis)
+            else (oldest_time if complete else None)
+        )
+        default_case_id = (
+            f"btc-{canonical_addr[:10]}"
+            if sort_order == "desc"
+            else f"btc-{canonical_addr[:10]}-asc"
+        )
         return CaseBundle(
-            case_id=case_id or f"btc-{canonical_addr[:10]}",
+            case_id=case_id or default_case_id,
             chain=Chain.BITCOIN,
             target_address=canonical_addr,
             transactions=list(ordered),
@@ -197,7 +244,7 @@ class BlockstreamClient:
                 complete=complete,
                 oldest=oldest_time,
                 newest=newest_time,
-                first_seen_utc=oldest_time if complete else None,
+                first_seen_utc=first_seen_utc,
                 notes=notes,
             ),
         )

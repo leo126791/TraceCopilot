@@ -7,7 +7,7 @@ import unicodedata
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from tracecopilot.config import DataSourceConfig, resolve_evm_chain_spec
 from tracecopilot.domain import CaseBundle, Chain, Coverage, EvmTransfer, Provenance
@@ -173,6 +173,7 @@ class EtherscanClient:
         limit: int,
         native_symbol: str = "ETH",
         native_decimals: int = 18,
+        sort_order: Literal["desc", "asc"] = "desc",
     ) -> tuple[list[EvmTransfer], bool]:
         chain_id = self._cfg.etherscan_chain_id
         source_api = (
@@ -191,7 +192,7 @@ class EtherscanClient:
                 "address": address,
                 "page": page,
                 "offset": page_size,
-                "sort": "desc",
+                "sort": sort_order,
                 "apikey": api_key,
             }
             raw_holder: list[Any] = []
@@ -283,16 +284,20 @@ class EtherscanClient:
         case_id: str | None = None,
         filter_zero_value: bool = True,
         lookup_first_seen: bool = False,
+        sort_order: Literal["desc", "asc"] = "desc",
     ) -> CaseBundle:
-        """Fetch recent ETH and ERC-20 transfers for ``address`` as a ``CaseBundle``."""
+        """Fetch ETH and ERC-20 transfers for ``address`` (newest ``desc`` or earliest ``asc``)."""
         normalized_addr = normalize_eth_address(address)
         api_key = self._cfg.require_etherscan_api_key()
         chain_spec = resolve_evm_chain_spec(self._cfg.etherscan_chain_id)
 
         notes: list[str] = []
+        if sort_order == "asc":
+            notes.append("window_order=asc（首筆／案發初期交易視窗，由舊到新擷取）")
         complete = True
         collected: list[EvmTransfer] = []
         txlist_ok = False
+        tokentx_failed = False
 
         try:
             native_txs, native_complete = self._fetch_action(
@@ -302,6 +307,7 @@ class EtherscanClient:
                 limit=limit,
                 native_symbol=chain_spec.native_symbol,
                 native_decimals=chain_spec.native_decimals,
+                sort_order=sort_order,
             )
             txlist_ok = True
             collected.extend(native_txs)
@@ -317,6 +323,7 @@ class EtherscanClient:
                 address=normalized_addr,
                 api_key=api_key,
                 limit=limit,
+                sort_order=sort_order,
             )
             collected.extend(erc20_txs)
             if not erc20_complete:
@@ -325,6 +332,7 @@ class EtherscanClient:
         except IngestError as exc:
             if not txlist_ok or not collected:
                 raise
+            tokentx_failed = True
             complete = False
             notes.append(f"partial data: etherscan tokentx failed ({type(exc).__name__})")
 
@@ -336,6 +344,9 @@ class EtherscanClient:
                 deduped[key] = tx
 
         merged = list(deduped.values())
+        earliest_collected: datetime | None = (
+            min(t.block_time for t in merged) if merged and sort_order == "asc" else None
+        )
 
         if filter_zero_value:
             nonzero = [t for t in merged if t.amount > 0]
@@ -344,32 +355,64 @@ class EtherscanClient:
                 notes.append(f"filtered {filtered_count} zero-value transfer(s)")
             merged = nonzero
 
-        merged.sort(
-            key=lambda t: (t.block_time, t.tx_hash, t.log_index if t.log_index is not None else -1),
-            reverse=True,
-        )
-        if len(merged) > limit:
-            merged = merged[:limit]
-            complete = False
-            notes.append(f"merged transfers truncated to limit={limit}")
+        if sort_order == "asc":
+            # Keep the true earliest ``limit`` transfers across native + ERC-20 before re-ordering
+            # newest-first within the captured window so later ERC-20 spam cannot evict genesis flows.
+            merged.sort(
+                key=lambda t: (
+                    t.block_time,
+                    t.tx_hash,
+                    t.log_index if t.log_index is not None else -1,
+                ),
+                reverse=False,
+            )
+            if len(merged) > limit:
+                merged = merged[:limit]
+                complete = False
+                notes.append(f"merged earliest transfers truncated to limit={limit}")
+            merged.sort(
+                key=lambda t: (
+                    t.block_time,
+                    t.tx_hash,
+                    t.log_index if t.log_index is not None else -1,
+                ),
+                reverse=True,
+            )
+        else:
+            merged.sort(
+                key=lambda t: (
+                    t.block_time,
+                    t.tx_hash,
+                    t.log_index if t.log_index is not None else -1,
+                ),
+                reverse=True,
+            )
+            if len(merged) > limit:
+                merged = merged[:limit]
+                complete = False
+                notes.append(f"merged transfers truncated to limit={limit}")
 
         times = [t.block_time for t in merged]
         oldest_time = min(times) if times else None
         newest_time = max(times) if times else None
-        first_seen_utc: datetime | None = oldest_time if complete else None
-        if not complete and lookup_first_seen:
-            looked_up = self.fetch_first_seen_utc(normalized_addr)
-            if looked_up is not None:
-                first_seen_utc = (
-                    min(looked_up, oldest_time) if oldest_time is not None else looked_up
-                )
-                notes.append(f"verified wallet first_seen_utc={first_seen_utc.isoformat()}")
+        if sort_order == "asc" and not tokentx_failed:
+            first_seen_utc: datetime | None = earliest_collected or oldest_time
+        else:
+            first_seen_utc = oldest_time if complete else None
+            if not complete and lookup_first_seen:
+                looked_up = self.fetch_first_seen_utc(normalized_addr)
+                if looked_up is not None:
+                    first_seen_utc = (
+                        min(looked_up, oldest_time) if oldest_time is not None else looked_up
+                    )
+                    notes.append(f"verified wallet first_seen_utc={first_seen_utc.isoformat()}")
 
-        default_case_id = (
+        base_case_id = (
             f"eth-{normalized_addr[2:10]}"
             if chain_spec.chain_id == 1
             else f"evm{chain_spec.chain_id}-{normalized_addr[2:10]}"
         )
+        default_case_id = base_case_id if sort_order == "desc" else f"{base_case_id}-asc"
         return CaseBundle(
             case_id=case_id or default_case_id,
             chain=Chain.ETHEREUM,

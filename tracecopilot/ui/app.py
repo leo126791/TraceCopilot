@@ -12,7 +12,7 @@ import inspect
 import time
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import pandas as pd
 import streamlit as st
@@ -94,6 +94,10 @@ _CHAIN_OPTIONS: dict[str, Chain] = {
 }
 _CHAIN_LABELS: dict[Chain, str] = {v: k for k, v in _CHAIN_OPTIONS.items()}
 _LLM_PROVIDER_OPTIONS: tuple[str, ...] = ("none", "iai", "gemini", "openai")
+_SORT_ORDER_OPTIONS: dict[str, Literal["desc", "asc"]] = {
+    "最新交易視窗（由新到舊，預設查近期動態）": "desc",
+    "首筆／案發初期視窗（由舊到新，查歷史事件／避開事後空投）": "asc",
+}
 
 
 def load_base_config(env_file: Path | None = Path(".env")) -> AppConfig:
@@ -374,6 +378,7 @@ def _execute_investigation(
     limit: int,
     upstream_hops: int = 2,
     evm_chain_id: int = 1,
+    sort_order: Literal["desc", "asc"] = "desc",
     etherscan_api_key: str,
     llm_provider: str,
     llm_api_key: str,
@@ -406,6 +411,8 @@ def _execute_investigation(
         extra_kw["lookup_first_seen"] = True
     if "upstream_hops" in sig_params:
         extra_kw["upstream_hops"] = upstream_hops
+    if "sort_order" in sig_params:
+        extra_kw["sort_order"] = sort_order
 
     t0 = time.perf_counter()
     if hasattr(st, "status"):
@@ -1033,6 +1040,10 @@ def _render_result(
 
     cov = format_coverage_summary(bundle)
     st.caption(f"查詢網路：{format_chain_display(bundle)}")
+    if any(n.startswith("window_order=asc") for n in cov.notes):
+        st.info(
+            "目前檢視模式：首筆／案發初期交易視窗（sort=asc，由錢包創立首筆交易往後擷取，可避開事後垃圾空投與粉塵干擾）。"
+        )
     col1, col2, col3, col4 = st.columns(4)
     col1.metric("規則引擎風險分數", f"{result.risk_score or 0} / 100")
     col2.metric("觸發異常態樣數", len(result.findings))
@@ -1357,7 +1368,13 @@ def _render_sidebar(base_cfg: AppConfig) -> tuple[str, str, str, dict[str, Addre
             placeholder="0x... 或 bc1q... / 1... / 3...",
             key="target_address_input",
         )
-        limit = st.slider("擷取最近交易筆數上限", min_value=20, max_value=50, value=50)
+        sort_label = st.selectbox(
+            "交易時間窗方向",
+            list(_SORT_ORDER_OPTIONS.keys()),
+            key="selected_sort_order_label",
+        )
+        selected_sort_order = _SORT_ORDER_OPTIONS.get(sort_label, "desc")
+        limit = st.slider("單次擷取交易筆數上限", min_value=20, max_value=50, value=50)
         upstream_hops = st.slider(
             "上游污點追溯層數（Hop）",
             min_value=1,
@@ -1387,6 +1404,7 @@ def _render_sidebar(base_cfg: AppConfig) -> tuple[str, str, str, dict[str, Addre
                 limit=limit,
                 upstream_hops=upstream_hops,
                 evm_chain_id=effective_evm_id,
+                sort_order=selected_sort_order,
                 etherscan_api_key=etherscan_api_key,
                 llm_provider=llm_provider,
                 llm_api_key=llm_api_key,

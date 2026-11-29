@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Literal
 
 from tracecopilot.config import DataSourceConfig
 from tracecopilot.domain import CaseBundle, Chain
@@ -36,6 +37,7 @@ def ingest_address(
     retry_wait_s: float = 0.5,
     lookup_first_seen: bool = False,
     upstream_hops: int = 1,
+    sort_order: Literal["desc", "asc"] = "desc",
 ) -> CaseBundle:
     """Dispatch ingestion for an Ethereum or Bitcoin address (with optional upstream hops)."""
     if chain == Chain.ETHEREUM:
@@ -45,10 +47,16 @@ def ingest_address(
             limit=limit,
             case_id=case_id,
             lookup_first_seen=lookup_first_seen,
+            sort_order=sort_order,
         )
     else:
         btc_client = BlockstreamClient(cfg, data_dir=data_dir, retry_wait_s=retry_wait_s)
-        bundle = btc_client.fetch_case(address, limit=limit, case_id=case_id)
+        bundle = btc_client.fetch_case(
+            address,
+            limit=limit,
+            case_id=case_id,
+            sort_order=sort_order,
+        )
 
     if upstream_hops > 1:
         bundle = enrich_bundle_with_upstream_hops(
@@ -57,6 +65,7 @@ def ingest_address(
             data_dir=data_dir,
             upstream_hops=upstream_hops,
             retry_wait_s=retry_wait_s,
+            sort_order=sort_order,
         )
     return bundle
 
