@@ -206,6 +206,20 @@ def _prepare_llm_views(
     return status_zh, verified_summary, verified_flags, unverified_flags, review_additions
 
 
+def _extract_intake_fields(notes: list[str]) -> tuple[str, str, str]:
+    """Extract analyst intake fields (case note, anchor TxHash, tracked asset) from notes."""
+    ctrl = re.compile(r"[\x00-\x1f\x7f]+")
+    case_note = anchor = asset = ""
+    for note in notes:
+        if note.startswith("case_note=") and not case_note:
+            case_note = ctrl.sub(" ", note[len("case_note=") :]).strip()
+        elif note.startswith("anchor_tx_hash=") and not anchor:
+            anchor = ctrl.sub(" ", note[len("anchor_tx_hash=") :]).strip()
+        elif note.startswith("tracked_asset=") and not asset:
+            asset = ctrl.sub(" ", note[len("tracked_asset=") :]).strip()
+    return case_note, anchor, asset
+
+
 def render_report_html(
     *,
     bundle: CaseBundle,
@@ -260,8 +274,14 @@ def render_report_html(
         clean_net = re.sub(r"[\x00-\x1f\x7f]+", " ", bundle.evm_network or "").strip()
         net_disp = clean_net or f"EVM Chain {bundle.evm_chain_id}"
         chain_label = f"EVM 多鏈 — {net_disp} (chainid={bundle.evm_chain_id})"
+    intake_case_note, intake_anchor_hash, intake_tracked_asset = _extract_intake_fields(
+        list(bundle.coverage.notes)
+    )
     return template.render(
         case_id=bundle.case_id,
+        case_note=intake_case_note,
+        anchor_tx_hash=intake_anchor_hash,
+        tracked_asset=intake_tracked_asset,
         chain_label=chain_label,
         target_address=bundle.target_address,
         risk_score=risk_score,

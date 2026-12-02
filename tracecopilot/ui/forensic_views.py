@@ -41,6 +41,143 @@ _TAIPEI_TZ = ZoneInfo("Asia/Taipei")
 _SAFE_SYMBOL_RE = re.compile(r"[A-Za-z0-9 ._\-]{1,32}")
 _INVALID_ASSET_PLACEHOLDER = "<invalid-token-name>"
 
+_CTRL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]+")
+_HEX64_RE = re.compile(r"(?:0[xX])?([0-9a-fA-F]{64})")
+
+TRACKED_ASSET_OPTIONS: dict[str, str] = {
+    "全部幣種（自動偵測）": "ALL",
+    "USDT（泰達幣）": "USDT",
+    "USDC（USD Coin）": "USDC",
+    "ETH（以太幣）": "ETH",
+    "BTC（比特幣）": "BTC (sat)",
+    "DAI（穩定幣）": "DAI",
+    "POL（Polygon 原生幣）": "POL",
+    "BNB（BNB Chain 原生幣）": "BNB",
+}
+
+
+@dataclass(frozen=True)
+class IntakeMetadata:
+    """Analyst intake fields persisted in ``Coverage.notes``."""
+
+    case_note: str = ""
+    anchor_tx_hash: str = ""
+    tracked_asset: str = ""
+
+
+@dataclass(frozen=True)
+class AnchorTxStatus:
+    """Deterministic lookup result of the analyst-supplied anchor transaction hash."""
+
+    anchor_tx_hash: str
+    found: bool
+    anchor_time_utc: datetime | None
+    anchor_time_taipei: str
+    amount_summary: str
+    post_anchor_tx_count: int
+
+
+def sanitize_case_note(raw: str, max_len: int = 160) -> str:
+    """Strip control characters and cap length of free-text case notes."""
+    return _CTRL_CHARS_RE.sub(" ", raw).strip()[:max_len]
+
+
+def validate_optional_tx_hash(raw: str, chain: Chain) -> str:
+    """Validate an optional anchor TxHash; return canonical form or ``""`` when blank."""
+    stripped = raw.strip()
+    if not stripped:
+        return ""
+    msg = "起始交易雜湊值格式無效：請輸入合法的 64 位十六進位 TxHash（EVM 為 0x 開頭共 66 字元），或留空查詢整個錢包。"
+    match = _HEX64_RE.fullmatch(stripped)
+    if match is None:
+        raise ValueError(msg)
+    has_prefix = stripped[:2].lower() == "0x"
+    if chain == Chain.BITCOIN:
+        if has_prefix:
+            raise ValueError(msg)
+        return match.group(1).lower()
+    return "0x" + match.group(1).lower()
+
+
+def build_intake_notes(
+    *,
+    case_note: str = "",
+    anchor_tx_hash: str = "",
+    tracked_asset: str = "",
+) -> list[str]:
+    """Build structured intake notes to be prepended onto ``Coverage.notes``."""
+    notes: list[str] = []
+    clean_note = sanitize_case_note(case_note)
+    if clean_note:
+        notes.append(f"case_note={clean_note}")
+    clean_hash = sanitize_case_note(anchor_tx_hash, 80)
+    if clean_hash:
+        notes.append(f"anchor_tx_hash={clean_hash}")
+    clean_asset = sanitize_case_note(tracked_asset, 32)
+    if clean_asset and clean_asset != "ALL":
+        notes.append(f"tracked_asset={clean_asset}")
+    return notes
+
+
+def parse_intake_notes(notes: Sequence[str]) -> IntakeMetadata:
+    """Extract analyst intake fields from ``Coverage.notes``."""
+    case_note = ""
+    anchor = ""
+    asset = ""
+    for note in notes:
+        if note.startswith("case_note=") and not case_note:
+            case_note = note[len("case_note=") :].strip()
+        elif note.startswith("anchor_tx_hash=") and not anchor:
+            anchor = note[len("anchor_tx_hash=") :].strip()
+        elif note.startswith("tracked_asset=") and not asset:
+            asset = note[len("tracked_asset=") :].strip()
+    return IntakeMetadata(case_note=case_note, anchor_tx_hash=anchor, tracked_asset=asset)
+
+
+def evaluate_anchor_tx(bundle: CaseBundle, anchor_tx_hash: str) -> AnchorTxStatus | None:
+    """Locate ``anchor_tx_hash`` within ``bundle`` and count subsequent transactions."""
+    wanted = anchor_tx_hash.strip().lower()
+    if not wanted:
+        return None
+    matched: EvmTransfer | BtcTransaction | None = None
+    for tx in bundle.transactions:
+        if tx.tx_hash.lower() == wanted:
+            matched = tx
+            break
+    if matched is None:
+        return AnchorTxStatus(
+            anchor_tx_hash=wanted,
+            found=False,
+            anchor_time_utc=None,
+            anchor_time_taipei="-",
+            amount_summary="-",
+            post_anchor_tx_count=0,
+        )
+    matched_time = matched.block_time
+    if isinstance(matched, EvmTransfer):
+        amount_summary = f"{matched.amount} {_safe_sym(matched.asset_symbol)}"
+    else:
+        amount_summary = f"{tx_primary_amount(matched)} sat"
+    if matched_time is None:
+        post_count = 1
+        taipei = "未確認（無區塊時間）"
+    else:
+        post_count = sum(
+            1
+            for t in bundle.transactions
+            if t.block_time is not None and t.block_time >= matched_time
+        )
+        taipei = matched_time.astimezone(_TAIPEI_TZ).strftime("%Y-%m-%d %H:%M:%S UTC+8")
+    return AnchorTxStatus(
+        anchor_tx_hash=wanted,
+        found=True,
+        anchor_time_utc=matched_time,
+        anchor_time_taipei=taipei,
+        amount_summary=amount_summary,
+        post_anchor_tx_count=post_count,
+    )
+
+
 DirectionFilter = Literal["all", "inbound", "outbound", "other"]
 TimelineGranularity = Literal["auto", "15m", "1h", "1d"]
 
@@ -151,6 +288,7 @@ def filter_case_transactions(
     min_amount: Decimal = Decimal(0),
     hide_noisy: bool = False,
     noisy_tx_keys: frozenset[str] = frozenset(),
+    after_utc: datetime | None = None,
 ) -> list[EvmTransfer | BtcTransaction]:
     """Filter ``bundle.transactions`` deterministically by asset, direction, amount, and noise."""
     allowed_assets = (
@@ -159,6 +297,8 @@ def filter_case_transactions(
     filtered: list[EvmTransfer | BtcTransaction] = []
 
     for tx in bundle.transactions:
+        if after_utc is not None and (tx.block_time is None or tx.block_time < after_utc):
+            continue
         sym = _safe_sym(tx.asset_symbol) if isinstance(tx, EvmTransfer) else "BTC (sat)"
         if allowed_assets and sym not in allowed_assets:
             continue

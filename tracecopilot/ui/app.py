@@ -10,9 +10,12 @@ from __future__ import annotations
 
 import inspect
 import time
+from contextlib import nullcontext
+from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Any, Literal
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 import streamlit as st
@@ -28,6 +31,7 @@ from tracecopilot.config import (
     resolve_evm_chain_spec,
 )
 from tracecopilot.domain import CaseBundle, Chain, PipelineResult
+from tracecopilot.ingest import InvalidAddressError, validate_btc_address
 from tracecopilot.pipeline import (
     BENCHMARK_CASES,
     PRESET_QA_QUESTIONS,
@@ -58,6 +62,7 @@ from tracecopilot.pipeline import (
 )
 from tracecopilot.report import FIXED_FOOTER_DISCLAIMER
 from tracecopilot.ui.forensic_views import (
+    TRACKED_ASSET_OPTIONS,
     DirectionFilter,
     TimelineGranularity,
     build_behavioral_baseline_rows,
@@ -69,12 +74,16 @@ from tracecopilot.ui.forensic_views import (
     build_flow_motivation_rows,
     build_flow_share_rows,
     build_gas_seeding_rows,
+    build_intake_notes,
     build_timeline_view,
     build_watchlist_hit_rows,
+    evaluate_anchor_tx,
     filter_case_transactions,
     format_wallet_age_summary,
     list_case_assets,
+    parse_intake_notes,
     parse_min_amount_input,
+    validate_optional_tx_hash,
 )
 from tracecopilot.ui.viewmodels import (
     NodeDetailView,
@@ -104,6 +113,47 @@ _SORT_ORDER_OPTIONS: dict[str, Literal["desc", "asc"]] = {
     "最新交易視窗（由新到舊，預設查近期動態）": "desc",
     "首筆／案發初期視窗（由舊到新，查歷史事件／避開事後空投）": "asc",
 }
+_NATIVE_ASSET_CHAIN_IDS: dict[str, int] = {"POL": 137, "BNB": 56}
+_TAIPEI_DISPLAY_TZ = ZoneInfo("Asia/Taipei")
+
+
+@dataclass(frozen=True)
+class GlobalFilterSettings:
+    """Advanced intake-panel filter thresholds applied to the transactions tab."""
+
+    min_amount_raw: str = "0"
+    hide_noise: bool = False
+    after_anchor: bool = False
+
+
+def _resolve_effective_chain(
+    selected_chain: Chain,
+    address: str,
+    tracked_asset: str,
+    evm_chain_id: int,
+) -> tuple[Chain, int]:
+    """Infer chain / EVM network from tracked asset and address format (display-only logic)."""
+    addr = address.strip()
+    is_evm_addr = addr[:2].lower() == "0x"
+    if tracked_asset == "BTC (sat)":
+        return Chain.BITCOIN, evm_chain_id
+    if tracked_asset not in ("ALL", "") and is_evm_addr:
+        resolved_id = evm_chain_id
+        if evm_chain_id == 1 and tracked_asset in _NATIVE_ASSET_CHAIN_IDS:
+            resolved_id = _NATIVE_ASSET_CHAIN_IDS[tracked_asset]
+        return Chain.ETHEREUM, resolved_id
+    if selected_chain == Chain.ETHEREUM and addr and not is_evm_addr:
+        try:
+            validate_btc_address(addr)
+        except InvalidAddressError:
+            return selected_chain, evm_chain_id
+        return Chain.BITCOIN, evm_chain_id
+    return selected_chain, evm_chain_id
+
+
+def _card() -> Any:
+    """Bordered container when supported by the active Streamlit runtime."""
+    return st.container(border=True) if hasattr(st, "container") else nullcontext()
 
 
 def load_base_config(env_file: Path | None = Path(".env")) -> AppConfig:
@@ -389,13 +439,41 @@ def _execute_investigation(
     llm_provider: str,
     llm_api_key: str,
     llm_model: str = "",
+    start_tx_hash: str = "",
+    case_note: str = "",
+    tracked_asset: str = "ALL",
+    min_amount_raw: str = "0",
+    is_jump: bool = False,
 ) -> None:
     if not address.strip():
-        st.error("請輸入有效的以太坊（EVM）或比特幣地址。")
+        st.error("請輸入有效的涉案錢包地址（以太坊 EVM 或比特幣）。")
         return
+
+    selected_chain, evm_chain_id = (
+        (selected_chain, evm_chain_id)
+        if is_jump
+        else _resolve_effective_chain(selected_chain, address, tracked_asset, evm_chain_id)
+    )
+
     if selected_chain == Chain.ETHEREUM and not etherscan_api_key.strip():
-        st.error("查詢 EVM 鏈（Ethereum 等）須先於上方輸入您自己的 Etherscan API Key。")
+        st.error(
+            "查詢 EVM 鏈（Ethereum 等）須先於左側「API 金鑰與 AI 模型設定」輸入您自己的 Etherscan API Key。"
+        )
         return
+
+    norm_tx_hash = ""
+    if not is_jump:
+        try:
+            norm_tx_hash = validate_optional_tx_hash(start_tx_hash, selected_chain)
+        except ValueError as exc:
+            st.error(str(exc))
+            return
+    try:
+        parse_min_amount_input(min_amount_raw)
+    except ValueError as exc:
+        st.error(str(exc))
+        return
+
     try:
         runtime_cfg = load_config(
             env=build_ui_env(
@@ -419,6 +497,12 @@ def _execute_investigation(
         extra_kw["upstream_hops"] = upstream_hops
     if "sort_order" in sig_params:
         extra_kw["sort_order"] = sort_order
+    if "intake_notes" in sig_params:
+        extra_kw["intake_notes"] = build_intake_notes(
+            case_note=case_note,
+            anchor_tx_hash=norm_tx_hash,
+            tracked_asset=tracked_asset,
+        )
 
     t0 = time.perf_counter()
     if hasattr(st, "status"):
@@ -641,6 +725,7 @@ def _render_timeline_and_exposure_tab(
     forensics: ForensicsAnalysis,
     *,
     user_tags: dict[str, AddressTag] | None,
+    tracked_asset: str = "",
 ) -> None:
     st.subheader("時間軸／資金流速時序圖（Timeline / Burst Chart，UTC+8）")
     gran_map: dict[str, TimelineGranularity] = {
@@ -658,9 +743,11 @@ def _render_timeline_and_exposure_tab(
             key=f"tl_gran_{bundle.case_id}",
         )
     with tc2:
+        tl_index = assets.index(tracked_asset) if tracked_asset in assets else 0
         focus_asset = st.selectbox(
             "時段金額明細統計幣別",
             assets if assets else ["-"],
+            index=tl_index,
             key=f"tl_asset_{bundle.case_id}",
         )
 
@@ -761,9 +848,14 @@ def _render_filtered_transactions_tab(
     forensics: ForensicsAnalysis,
     *,
     user_tags: dict[str, AddressTag] | None,
+    filters: GlobalFilterSettings | None = None,
+    tracked_asset: str = "",
+    after_utc: Any = None,
 ) -> None:
     st.subheader("多維度交易過濾與佐證明細（UTC+8）")
+    active_filters = filters if filters is not None else GlobalFilterSettings()
     all_assets = list_case_assets(bundle)
+    default_assets = [tracked_asset] if tracked_asset in all_assets else all_assets
     dir_map: dict[str, DirectionFilter] = {
         "全部方向": "all",
         "僅轉入目標地址（Inbound）": "inbound",
@@ -773,11 +865,15 @@ def _render_filtered_transactions_tab(
 
     fc1, fc2, fc3, fc4 = st.columns([2.2, 1.8, 1.4, 2.0])
     with fc1:
+        assets_key = f"flt_assets_{bundle.case_id}"
+        asset_kw: dict[str, Any] = (
+            {} if assets_key in st.session_state else {"default": default_assets}
+        )
         chosen_assets = st.multiselect(
             "篩選幣別",
             all_assets,
-            default=all_assets,
-            key=f"flt_assets_{bundle.case_id}",
+            key=assets_key,
+            **asset_kw,
         )
     with fc2:
         dir_label = st.selectbox(
@@ -788,13 +884,13 @@ def _render_filtered_transactions_tab(
     with fc3:
         min_amt_raw = st.text_input(
             "最低金額門檻",
-            value="0",
+            value=active_filters.min_amount_raw or "0",
             key=f"flt_min_amt_{bundle.case_id}",
         )
     with fc4:
         hide_noisy = st.checkbox(
             f"濾除零元／粉塵／疑似投毒（{len(forensics.noisy_tx_keys)} 筆）",
-            value=False,
+            value=active_filters.hide_noise,
             key=f"flt_hide_noise_{bundle.case_id}",
         )
 
@@ -804,6 +900,11 @@ def _render_filtered_transactions_tab(
         st.error(str(exc))
         min_amt = Decimal(0)
 
+    if after_utc is not None:
+        st.caption(
+            "已套用「僅顯示起始交易時間點（含）之後續金流」："
+            f"{after_utc.astimezone(_TAIPEI_DISPLAY_TZ).strftime('%Y-%m-%d %H:%M:%S UTC+8')} 之後"
+        )
     filtered_txs = filter_case_transactions(
         bundle,
         selected_assets=chosen_assets,
@@ -811,6 +912,7 @@ def _render_filtered_transactions_tab(
         min_amount=min_amt,
         hide_noisy=hide_noisy,
         noisy_tx_keys=forensics.noisy_tx_keys,
+        after_utc=after_utc,
     )
     if len(filtered_txs) != len(bundle.transactions):
         st.info(
@@ -1072,6 +1174,7 @@ def _render_result(
     llm_api_key: str = "",
     llm_model: str = "",
     user_tags: dict[str, AddressTag] | None = None,
+    filters: GlobalFilterSettings | None = None,
 ) -> None:
     bench_map = st.session_state.get("benchmark_by_case_id", {})
     active_bench: BenchmarkLoadResult | None = None
@@ -1110,6 +1213,36 @@ def _render_result(
 
     cov = format_coverage_summary(bundle)
     st.caption(f"查詢網路：{format_chain_display(bundle)}")
+    active_filters = filters if filters is not None else GlobalFilterSettings()
+    intake_meta = parse_intake_notes(bundle.coverage.notes)
+    anchor_status = (
+        evaluate_anchor_tx(bundle, intake_meta.anchor_tx_hash)
+        if intake_meta.anchor_tx_hash
+        else None
+    )
+    if intake_meta.case_note or intake_meta.tracked_asset or intake_meta.anchor_tx_hash:
+        st.info(
+            f"報案案號／案件備註：{intake_meta.case_note or '-'} ｜ "
+            f"追蹤幣種：{intake_meta.tracked_asset or '全部幣種'} ｜ "
+            f"起始交易雜湊值：{intake_meta.anchor_tx_hash or '-'}"
+        )
+    if anchor_status is not None:
+        if anchor_status.found:
+            st.success(
+                f"已於本次擷取範圍內定位起始交易（{anchor_status.anchor_time_taipei}，"
+                f"{anchor_status.amount_summary}）；自該筆交易時間點起共有 "
+                f"{anchor_status.post_anchor_tx_count} 筆交易。"
+            )
+        else:
+            st.warning(
+                "起始交易雜湊值未出現於目前擷取範圍內（可能超出單次筆數上限或時間窗）；"
+                "請展開「深入追蹤與過濾門檻」調整「交易時間窗方向」或「單次擷取交易筆數上限」後重新分析。"
+            )
+    after_cutoff = (
+        anchor_status.anchor_time_utc
+        if (active_filters.after_anchor and anchor_status is not None and anchor_status.found)
+        else None
+    )
     if any(n.startswith("window_order=asc") for n in cov.notes):
         st.info(
             "目前檢視模式：首筆／案發初期交易視窗（sort=asc，由錢包創立首筆交易往後擷取，可避開事後垃圾空投與粉塵干擾）。"
@@ -1283,10 +1416,22 @@ def _render_result(
                         )
 
     with tab_timeline:
-        _render_timeline_and_exposure_tab(bundle, forensics, user_tags=effective_tags)
+        _render_timeline_and_exposure_tab(
+            bundle,
+            forensics,
+            user_tags=effective_tags,
+            tracked_asset=intake_meta.tracked_asset,
+        )
 
     with tab_txs:
-        _render_filtered_transactions_tab(bundle, forensics, user_tags=effective_tags)
+        _render_filtered_transactions_tab(
+            bundle,
+            forensics,
+            user_tags=effective_tags,
+            filters=active_filters,
+            tracked_asset=intake_meta.tracked_asset,
+            after_utc=after_cutoff,
+        )
 
     with tab_qa:
         _render_case_qa_tab(
@@ -1307,29 +1452,10 @@ def _render_result(
     st.caption(FIXED_FOOTER_DISCLAIMER)
 
 
-def _render_sidebar(base_cfg: AppConfig) -> tuple[str, str, str, dict[str, AddressTag]]:
-    evm_labels, evm_by_label, evm_label_by_id = _load_evm_chain_options()
-
-    pending_sync_addr = st.session_state.pop("pending_sync_address", None)
-    pending_sync_chain = st.session_state.pop("pending_sync_chain", None)
-    pending_sync_evm_id = st.session_state.pop("pending_sync_evm_chain_id", None)
-    if isinstance(pending_sync_addr, str) and pending_sync_addr.strip():
-        st.session_state["target_address_input"] = pending_sync_addr.strip()
-    if isinstance(pending_sync_chain, Chain):
-        st.session_state["selected_chain_label"] = _CHAIN_LABELS[pending_sync_chain]
-    if isinstance(pending_sync_evm_id, int) and pending_sync_evm_id in evm_label_by_id:
-        st.session_state["selected_evm_network_label"] = evm_label_by_id[pending_sync_evm_id]
-
-    pending_addr = st.session_state.pop("pending_investigate_address", None)
-    pending_chain = st.session_state.pop("pending_investigate_chain", None)
-    pending_evm_id = st.session_state.pop("pending_investigate_evm_chain_id", None)
-    if isinstance(pending_addr, str) and pending_addr.strip():
-        st.session_state["target_address_input"] = pending_addr.strip()
-    if isinstance(pending_chain, Chain):
-        st.session_state["selected_chain_label"] = _CHAIN_LABELS[pending_chain]
-    if isinstance(pending_evm_id, int) and pending_evm_id in evm_label_by_id:
-        st.session_state["selected_evm_network_label"] = evm_label_by_id[pending_evm_id]
-
+def _render_sidebar(
+    base_cfg: AppConfig,
+) -> tuple[str, str, str, str, dict[str, AddressTag]]:
+    """Secondary sidebar: API keys, benchmarks, saved cases, and analyst address tags."""
     default_eth_key = (
         base_cfg.data_sources.etherscan_api_key.get_secret_value()
         if base_cfg.data_sources.etherscan_api_key is not None
@@ -1356,114 +1482,287 @@ def _render_sidebar(base_cfg: AppConfig) -> tuple[str, str, str, dict[str, Addre
         st.session_state["_local_env_initialized"] = True
 
     with st.sidebar:
-        st.header("API 金鑰設定")
-        if default_eth_key or default_llm_key:
-            st.caption(
-                "已自動套用本機 .env 設定（金鑰以密碼遮罩顯示，僅存於本機不入版控；亦可於下方直接修改覆寫）。"
-            )
-        else:
-            st.caption(
-                "金鑰可設於本機 .env 開啟自動套用，或於下方手動輸入（僅保存於本次工作階段，不寫入案件 JSON）。"
-            )
-        etherscan_api_key = st.text_input(
-            "Etherscan API Key（查詢 Ethereum 必填）",
-            type="password",
-            placeholder="請輸入您自己的 Etherscan V2 API Key",
-            key="etherscan_api_key_input",
-        )
-        llm_provider = st.selectbox(
-            "LLM 輔助解釋提供者",
-            list(_LLM_PROVIDER_OPTIONS),
-            key="llm_provider_select",
-        )
-        llm_api_key = ""
-        llm_model = ""
-        if llm_provider != "none":
-            if (
-                "llm_api_key_input" not in st.session_state
-                and llm_provider == default_llm_provider
-                and default_llm_key
-            ):
-                st.session_state["llm_api_key_input"] = default_llm_key
-            llm_api_key = st.text_input(
-                "LLM API Key（啟用 LLM 必填）",
-                type="password",
-                placeholder="請輸入對應之 LLM API Key",
-                key="llm_api_key_input",
-            )
-            verified_models = _list_verified_models(llm_provider)
-            if len(verified_models) > 1:
-                model_widget_key = f"verified_model_select_{llm_provider}"
-                if (
-                    model_widget_key not in st.session_state
-                    and default_llm_model in verified_models
-                ):
-                    st.session_state[model_widget_key] = default_llm_model
-                llm_model = st.selectbox(
-                    "已查證模型（來自 config/models.toml）",
-                    verified_models,
-                    key=model_widget_key,
-                )
-            if llm_provider == "iai":
+        st.header("系統設定與案件工具")
+        with st.expander(
+            "API 金鑰與 AI 模型設定",
+            expanded=not bool(default_eth_key or default_llm_key),
+        ):
+            if default_eth_key or default_llm_key:
                 st.caption(
-                    "高科大 IAI AI Hub 支援對話紅旗解釋與 Embedding／Reranker 語意檢索；"
-                    "建議日常查詢使用預設高速模型，複雜案件再切換至大模型。"
+                    "已自動套用本機 .env 設定（金鑰以密碼遮罩顯示，僅存於本機不入版控；亦可於下方直接修改覆寫）。"
                 )
             else:
                 st.caption(
-                    "提醒：啟用前須先於 config/models.toml 填入已查證之 model 與 verified_on。"
+                    "金鑰可設於本機 .env 開啟自動套用，或於下方手動輸入（僅保存於本次工作階段，不寫入案件 JSON）。"
                 )
+            etherscan_api_key = st.text_input(
+                "Etherscan API Key（查詢 Ethereum 必填）",
+                type="password",
+                placeholder="請輸入您自己的 Etherscan V2 API Key",
+                key="etherscan_api_key_input",
+            )
+            llm_provider = st.selectbox(
+                "LLM 輔助解釋提供者",
+                list(_LLM_PROVIDER_OPTIONS),
+                key="llm_provider_select",
+            )
+            llm_api_key = ""
+            llm_model = ""
+            if llm_provider != "none":
+                if (
+                    "llm_api_key_input" not in st.session_state
+                    and llm_provider == default_llm_provider
+                    and default_llm_key
+                ):
+                    st.session_state["llm_api_key_input"] = default_llm_key
+                llm_api_key = st.text_input(
+                    "LLM API Key（啟用 LLM 必填）",
+                    type="password",
+                    placeholder="請輸入對應之 LLM API Key",
+                    key="llm_api_key_input",
+                )
+                verified_models = _list_verified_models(llm_provider)
+                if len(verified_models) > 1:
+                    model_widget_key = f"verified_model_select_{llm_provider}"
+                    if (
+                        model_widget_key not in st.session_state
+                        and default_llm_model in verified_models
+                    ):
+                        st.session_state[model_widget_key] = default_llm_model
+                    llm_model = st.selectbox(
+                        "已查證模型（來自 config/models.toml）",
+                        verified_models,
+                        key=model_widget_key,
+                    )
+                if llm_provider == "iai":
+                    st.caption(
+                        "高科大 IAI AI Hub 支援對話紅旗解釋與 Embedding／Reranker 語意檢索；"
+                        "建議日常查詢使用預設高速模型，複雜案件再切換至大模型。"
+                    )
+                else:
+                    st.caption(
+                        "提醒：啟用前須先於 config/models.toml 填入已查證之 model 與 verified_on。"
+                    )
+
+        with st.expander("經典標竿驗證案例（免 API Key）", expanded=False):
+            st.caption(
+                "內建有明確預期答案之標準案例（含典型假投資／殺豬盤水房、30 日養號突變與 Ronin 案發初期精簡版），"
+                "可一鍵驗證系統規則與證據核對，並對照逐跳金流成因。"
+            )
+            bench_by_title = {spec.display_title: spec for spec in BENCHMARK_CASES}
+            chosen_bench_title = st.selectbox(
+                "選擇標竿教學／驗證案例",
+                list(bench_by_title.keys()),
+                key="selected_benchmark_title",
+            )
+            if st.button("載入標竿驗證案例", use_container_width=True, key="load_benchmark_btn"):
+                chosen_bench_spec = bench_by_title[chosen_bench_title]
+                loaded_bench = load_benchmark_case(chosen_bench_spec.key, base_cfg)
+                stored_benches = dict(st.session_state.get("benchmark_by_case_id", {}))
+                stored_benches[loaded_bench.spec.case_id] = loaded_bench
+                st.session_state["benchmark_by_case_id"] = stored_benches
+                _push_navigation_result(loaded_bench.result)
+
+        with st.expander("本機已保存案件（data/cases/）", expanded=False):
+            saved_paths = list_saved_cases(base_cfg.data_dir)
+            if saved_paths:
+                path_by_name = {p.name: p for p in saved_paths}
+                selected_name = st.selectbox("選擇本機案件 JSON", list(path_by_name.keys()))
+                if st.button("載入本機案件"):
+                    loaded = load_case_result(path_by_name[selected_name])
+                    _push_navigation_result(loaded)
+            else:
+                st.caption("尚無已保存之本機案件紀錄。")
+
+        with st.expander("地址標籤管理（人工自訂）", expanded=False):
+            st.caption(
+                "僅由您手動標記並保存於本機 data/address_tags.json（不自動推斷身分，不影響規則分數與 LLM）。"
+            )
+            tag_addr = st.text_input(
+                "標籤目標地址",
+                placeholder="0x... 或 bc1q... / 1... / 3...",
+                key="sidebar_tag_addr_input",
+            )
+            tag_label = st.text_input(
+                "標籤名稱（人工自訂）",
+                placeholder="例：待查中繼錢包 A",
+                key="sidebar_tag_label_input",
+            )
+            tag_category = st.selectbox(
+                "標籤分類（人工自訂）",
+                list(TAG_CATEGORIES),
+                key="sidebar_tag_category_select",
+            )
+            tag_note = st.text_input(
+                "標籤備註（選填）",
+                placeholder="選填複核備註",
+                key="sidebar_tag_note_input",
+            )
+            tc1, tc2 = st.columns(2)
+            with tc1:
+                if st.button("儲存標籤", use_container_width=True, key="sidebar_save_tag_btn"):
+                    try:
+                        saved_tag = upsert_address_tag(
+                            base_cfg.data_dir,
+                            address=tag_addr,
+                            label=tag_label,
+                            category=tag_category,
+                            note=tag_note,
+                        )
+                        st.success(f"已儲存標籤：{saved_tag.label}")
+                    except ValueError as exc:
+                        st.error(str(exc))
+            with tc2:
+                if st.button("刪除標籤", use_container_width=True, key="sidebar_delete_tag_btn"):
+                    if delete_address_tag(base_cfg.data_dir, tag_addr):
+                        st.success("已移除該地址之本機標籤。")
+                    else:
+                        st.info("找不到對應地址之本機標籤。")
+
+            user_tags = load_address_tags(base_cfg.data_dir)
+            if user_tags:
+                st.caption(f"本機已保存 {len(user_tags)} 筆人工自訂標籤：")
+                st.dataframe(
+                    pd.DataFrame(build_tags_summary_rows(user_tags)),
+                    use_container_width=True,
+                    hide_index=True,
+                )
+            else:
+                st.caption("尚無本機自訂標籤。")
 
         st.divider()
-        st.header("查詢參數")
-        chain_label = st.selectbox(
-            "區塊鏈別（EVM 多鏈 ／ Bitcoin）",
-            list(_CHAIN_OPTIONS.keys()),
-            key="selected_chain_label",
-        )
-        selected_evm_chain_id = base_cfg.data_sources.etherscan_chain_id
-        if chain_label == "Ethereum":
-            if (
-                "selected_evm_network_label" not in st.session_state
-                and base_cfg.data_sources.etherscan_chain_id in evm_label_by_id
-            ):
-                st.session_state["selected_evm_network_label"] = evm_label_by_id[
-                    base_cfg.data_sources.etherscan_chain_id
-                ]
-            evm_net_label = st.selectbox(
-                "EVM 網路（Etherscan V2 多鏈）",
-                evm_labels,
-                key="selected_evm_network_label",
+        st.caption(f"LLM 模式：{llm_provider}")
+        st.caption(FIXED_FOOTER_DISCLAIMER)
+
+    return etherscan_api_key, llm_provider, llm_api_key, llm_model, user_tags
+
+
+def _render_intake_panel(
+    base_cfg: AppConfig,
+    *,
+    etherscan_api_key: str,
+    llm_provider: str,
+    llm_api_key: str,
+    llm_model: str,
+) -> GlobalFilterSettings:
+    """Main-area intake form: 4 primary inputs plus one collapsible advanced menu."""
+    evm_labels, evm_by_label, evm_label_by_id = _load_evm_chain_options()
+
+    pending_sync_addr = st.session_state.pop("pending_sync_address", None)
+    pending_sync_chain = st.session_state.pop("pending_sync_chain", None)
+    pending_sync_evm_id = st.session_state.pop("pending_sync_evm_chain_id", None)
+    if isinstance(pending_sync_addr, str) and pending_sync_addr.strip():
+        st.session_state["target_address_input"] = pending_sync_addr.strip()
+    if isinstance(pending_sync_chain, Chain):
+        st.session_state["selected_chain_label"] = _CHAIN_LABELS[pending_sync_chain]
+    if isinstance(pending_sync_evm_id, int) and pending_sync_evm_id in evm_label_by_id:
+        st.session_state["selected_evm_network_label"] = evm_label_by_id[pending_sync_evm_id]
+
+    pending_addr = st.session_state.pop("pending_investigate_address", None)
+    pending_chain = st.session_state.pop("pending_investigate_chain", None)
+    pending_evm_id = st.session_state.pop("pending_investigate_evm_chain_id", None)
+    if isinstance(pending_addr, str) and pending_addr.strip():
+        st.session_state["target_address_input"] = pending_addr.strip()
+    if isinstance(pending_chain, Chain):
+        st.session_state["selected_chain_label"] = _CHAIN_LABELS[pending_chain]
+    if isinstance(pending_evm_id, int) and pending_evm_id in evm_label_by_id:
+        st.session_state["selected_evm_network_label"] = evm_label_by_id[pending_evm_id]
+
+    with _card():
+        st.subheader("案件查詢輸入")
+        row1_left, row1_right = st.columns(2)
+        with row1_left:
+            address = st.text_input(
+                "涉案錢包地址",
+                placeholder="0x... 或 bc1q... / 1... / 3...",
+                key="target_address_input",
             )
-            chosen_spec = evm_by_label.get(evm_net_label, resolve_evm_chain_spec(1))
-            selected_evm_chain_id = chosen_spec.chain_id
-            if not chosen_spec.free_tier:
-                st.caption(
-                    "提醒：此 EVM 網路於 Etherscan V2 需付費方案 API Key；"
-                    "免費層金鑰可直接查詢 Ethereum、Polygon、Arbitrum、Linea、Scroll、Mantle。"
+        with row1_right:
+            start_tx_hash = st.text_input(
+                "起始交易雜湊值",
+                value="",
+                placeholder="選填：起始錨點 TxHash（0x... 或 64 位十六進位）",
+                key="start_tx_hash_input",
+            )
+        row2_left, row2_right = st.columns(2)
+        with row2_left:
+            tracked_label = st.selectbox(
+                "追蹤幣種",
+                list(TRACKED_ASSET_OPTIONS.keys()),
+                key="tracked_asset_select",
+            )
+        with row2_right:
+            case_note = st.text_input(
+                "報案案號／案件備註",
+                value="",
+                placeholder="選填：報案案號或案件摘要備註（將寫入報告與證據包）",
+                key="case_ref_note_input",
+            )
+
+        with st.expander("深入追蹤與過濾門檻", expanded=False):
+            adv_left, adv_right = st.columns(2)
+            with adv_left:
+                st.write("**深入追蹤範圍**")
+                chain_label = st.selectbox(
+                    "區塊鏈別（EVM 多鏈 ／ Bitcoin）",
+                    list(_CHAIN_OPTIONS.keys()),
+                    key="selected_chain_label",
+                )
+                selected_evm_chain_id = base_cfg.data_sources.etherscan_chain_id
+                if chain_label == "Ethereum":
+                    if (
+                        "selected_evm_network_label" not in st.session_state
+                        and base_cfg.data_sources.etherscan_chain_id in evm_label_by_id
+                    ):
+                        st.session_state["selected_evm_network_label"] = evm_label_by_id[
+                            base_cfg.data_sources.etherscan_chain_id
+                        ]
+                    evm_net_label = st.selectbox(
+                        "EVM 網路（Etherscan V2 多鏈）",
+                        evm_labels,
+                        key="selected_evm_network_label",
+                    )
+                    chosen_spec = evm_by_label.get(evm_net_label, resolve_evm_chain_spec(1))
+                    selected_evm_chain_id = chosen_spec.chain_id
+                    if not chosen_spec.free_tier:
+                        st.caption(
+                            "提醒：此 EVM 網路於 Etherscan V2 需付費方案 API Key；"
+                            "免費層金鑰可直接查詢 Ethereum、Polygon、Arbitrum、Linea、Scroll、Mantle。"
+                        )
+                sort_label = st.selectbox(
+                    "交易時間窗方向",
+                    list(_SORT_ORDER_OPTIONS.keys()),
+                    key="selected_sort_order_label",
+                )
+                selected_sort_order = _SORT_ORDER_OPTIONS.get(sort_label, "desc")
+                limit = st.slider("單次擷取交易筆數上限", min_value=20, max_value=50, value=50)
+                upstream_hops = st.slider(
+                    "上游污點追溯層數（Hop）",
+                    min_value=1,
+                    max_value=3,
+                    value=2,
+                )
+            with adv_right:
+                st.write("**過濾門檻與雜訊排除**")
+                global_min_amount_raw = st.text_input(
+                    "最低金額過濾門檻",
+                    value="0",
+                    key="global_min_amount_input",
+                )
+                global_hide_noise = st.checkbox(
+                    "自動濾除零元／粉塵／疑似投毒雜訊",
+                    value=False,
+                    key="global_hide_noise_checkbox",
+                )
+                global_after_anchor = st.checkbox(
+                    "僅顯示起始交易時間點（含）之後續金流",
+                    value=False,
+                    key="global_after_anchor_checkbox",
                 )
 
-        address = st.text_input(
-            "目標鏈上地址",
-            placeholder="0x... 或 bc1q... / 1... / 3...",
-            key="target_address_input",
-        )
-        sort_label = st.selectbox(
-            "交易時間窗方向",
-            list(_SORT_ORDER_OPTIONS.keys()),
-            key="selected_sort_order_label",
-        )
-        selected_sort_order = _SORT_ORDER_OPTIONS.get(sort_label, "desc")
-        limit = st.slider("單次擷取交易筆數上限", min_value=20, max_value=50, value=50)
-        upstream_hops = st.slider(
-            "上游污點追溯層數（Hop）",
-            min_value=1,
-            max_value=3,
-            value=2,
-        )
-
-        should_run = st.button("執行鏈上金流分析", type="primary") or (
-            isinstance(pending_addr, str) and bool(pending_addr.strip())
+        is_jump = isinstance(pending_addr, str) and bool(pending_addr.strip())
+        should_run = (
+            st.button("執行鏈上金流分析", type="primary", use_container_width=True) or is_jump
         )
         if should_run:
             selected_chain = (
@@ -1489,102 +1788,18 @@ def _render_sidebar(base_cfg: AppConfig) -> tuple[str, str, str, dict[str, Addre
                 llm_provider=llm_provider,
                 llm_api_key=llm_api_key,
                 llm_model=llm_model,
+                start_tx_hash=start_tx_hash,
+                case_note=case_note,
+                tracked_asset=TRACKED_ASSET_OPTIONS.get(tracked_label, "ALL"),
+                min_amount_raw=global_min_amount_raw,
+                is_jump=is_jump,
             )
 
-        st.divider()
-        st.subheader("經典標竿驗證案例（一鍵載入導覽，免 API Key）")
-        st.caption(
-            "內建有明確預期答案之標準案例（含典型假投資／殺豬盤水房、30 日養號突變與 Ronin 案發初期精簡版），"
-            "可一鍵驗證系統規則與證據核對，並對照逐跳金流成因。"
-        )
-        bench_by_title = {spec.display_title: spec for spec in BENCHMARK_CASES}
-        chosen_bench_title = st.selectbox(
-            "選擇標竿教學／驗證案例",
-            list(bench_by_title.keys()),
-            key="selected_benchmark_title",
-        )
-        if st.button("載入標竿驗證案例", use_container_width=True, key="load_benchmark_btn"):
-            chosen_bench_spec = bench_by_title[chosen_bench_title]
-            loaded_bench = load_benchmark_case(chosen_bench_spec.key, base_cfg)
-            stored_benches = dict(st.session_state.get("benchmark_by_case_id", {}))
-            stored_benches[loaded_bench.spec.case_id] = loaded_bench
-            st.session_state["benchmark_by_case_id"] = stored_benches
-            _push_navigation_result(loaded_bench.result)
-
-        st.divider()
-        st.subheader("本機已保存案件（data/cases/）")
-        saved_paths = list_saved_cases(base_cfg.data_dir)
-        if saved_paths:
-            path_by_name = {p.name: p for p in saved_paths}
-            selected_name = st.selectbox("選擇本機案件 JSON", list(path_by_name.keys()))
-            if st.button("載入本機案件"):
-                loaded = load_case_result(path_by_name[selected_name])
-                _push_navigation_result(loaded)
-        else:
-            st.caption("尚無已保存之本機案件紀錄。")
-
-        st.divider()
-        st.subheader("地址標籤管理（人工自訂）")
-        st.caption(
-            "僅由您手動標記並保存於本機 data/address_tags.json（不自動推斷身分，不影響規則分數與 LLM）。"
-        )
-        tag_addr = st.text_input(
-            "標籤目標地址",
-            placeholder="0x... 或 bc1q... / 1... / 3...",
-            key="sidebar_tag_addr_input",
-        )
-        tag_label = st.text_input(
-            "標籤名稱（人工自訂）",
-            placeholder="例：待查中繼錢包 A",
-            key="sidebar_tag_label_input",
-        )
-        tag_category = st.selectbox(
-            "標籤分類（人工自訂）",
-            list(TAG_CATEGORIES),
-            key="sidebar_tag_category_select",
-        )
-        tag_note = st.text_input(
-            "標籤備註（選填）",
-            placeholder="選填複核備註",
-            key="sidebar_tag_note_input",
-        )
-        tc1, tc2 = st.columns(2)
-        with tc1:
-            if st.button("儲存標籤", use_container_width=True, key="sidebar_save_tag_btn"):
-                try:
-                    saved_tag = upsert_address_tag(
-                        base_cfg.data_dir,
-                        address=tag_addr,
-                        label=tag_label,
-                        category=tag_category,
-                        note=tag_note,
-                    )
-                    st.success(f"已儲存標籤：{saved_tag.label}")
-                except ValueError as exc:
-                    st.error(str(exc))
-        with tc2:
-            if st.button("刪除標籤", use_container_width=True, key="sidebar_delete_tag_btn"):
-                if delete_address_tag(base_cfg.data_dir, tag_addr):
-                    st.success("已移除該地址之本機標籤。")
-                else:
-                    st.info("找不到對應地址之本機標籤。")
-
-        user_tags = load_address_tags(base_cfg.data_dir)
-        if user_tags:
-            st.caption(f"本機已保存 {len(user_tags)} 筆人工自訂標籤：")
-            st.dataframe(
-                pd.DataFrame(build_tags_summary_rows(user_tags)),
-                use_container_width=True,
-                hide_index=True,
-            )
-        else:
-            st.caption("尚無本機自訂標籤。")
-
-        st.divider()
-        st.caption(f"LLM 模式：{llm_provider}")
-        st.caption(FIXED_FOOTER_DISCLAIMER)
-
-    return llm_provider, llm_api_key, llm_model, user_tags
+    return GlobalFilterSettings(
+        min_amount_raw=global_min_amount_raw,
+        hide_noise=bool(global_hide_noise),
+        after_anchor=bool(global_after_anchor),
+    )
 
 
 def main() -> None:
@@ -1600,7 +1815,14 @@ def main() -> None:
         st.caption(FIXED_FOOTER_DISCLAIMER)
         return
 
-    llm_provider, llm_api_key, llm_model, user_tags = _render_sidebar(base_cfg)
+    etherscan_api_key, llm_provider, llm_api_key, llm_model, user_tags = _render_sidebar(base_cfg)
+    filters = _render_intake_panel(
+        base_cfg,
+        etherscan_api_key=etherscan_api_key,
+        llm_provider=llm_provider,
+        llm_api_key=llm_api_key,
+        llm_model=llm_model,
+    )
 
     current_result = st.session_state.get("pipeline_result")
     if isinstance(current_result, PipelineResult):
@@ -1611,11 +1833,12 @@ def main() -> None:
             llm_api_key=llm_api_key,
             llm_model=llm_model,
             user_tags=user_tags,
+            filters=filters,
         )
     else:
         st.info(
-            "請於左側點選「載入標竿驗證案例」（推薦先看『典型假投資／殺豬盤水房四階段金流』，免 API Key 即可檢視完整圖譜與金流成因導覽），"
-            "或輸入真實鏈上地址與所需 API Key 執行分析。"
+            "請於上方輸入「涉案錢包地址」並按下「執行鏈上金流分析」；"
+            "亦可展開左側「經典標竿驗證案例」一鍵載入有明確答案之示範案件（免 API Key）。"
         )
         st.caption(FIXED_FOOTER_DISCLAIMER)
 

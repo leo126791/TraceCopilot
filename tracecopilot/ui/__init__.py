@@ -1,6 +1,9 @@
 """Streamlit presentation layer (no business logic)."""
 
 from tracecopilot.ui.forensic_views import (
+    TRACKED_ASSET_OPTIONS,
+    AnchorTxStatus,
+    IntakeMetadata,
     TimelineView,
     build_behavioral_baseline_rows,
     build_btc_cluster_rows,
@@ -11,13 +14,18 @@ from tracecopilot.ui.forensic_views import (
     build_flow_motivation_rows,
     build_flow_share_rows,
     build_gas_seeding_rows,
+    build_intake_notes,
     build_timeline_view,
     build_watchlist_hit_rows,
     classify_tx_direction,
+    evaluate_anchor_tx,
     filter_case_transactions,
     format_wallet_age_summary,
     list_case_assets,
+    parse_intake_notes,
     parse_min_amount_input,
+    sanitize_case_note,
+    validate_optional_tx_hash,
 )
 from tracecopilot.ui.viewmodels import (
     COLOR_BTC_HUB_NODE,
@@ -48,6 +56,14 @@ from tracecopilot.ui.viewmodels import (
 )
 
 __all__ = [
+    "TRACKED_ASSET_OPTIONS",
+    "AnchorTxStatus",
+    "IntakeMetadata",
+    "build_intake_notes",
+    "evaluate_anchor_tx",
+    "parse_intake_notes",
+    "sanitize_case_note",
+    "validate_optional_tx_hash",
     "COLOR_BTC_HUB_NODE",
     "COLOR_COUNTERPARTY_NODE",
     "COLOR_CURRENT_TARGET",

@@ -425,6 +425,15 @@ def build_evidence_package(
         if bundle.chain.value == "ethereum" and (bundle.evm_chain_id or 1) != 1
         else bundle.chain.value
     )
+    intake_case_note = intake_anchor = intake_asset = ""
+    for _note in bundle.coverage.notes:
+        if _note.startswith("case_note=") and not intake_case_note:
+            intake_case_note = _NEWLINE_RE.sub(" ", _note[len("case_note=") :]).strip()
+        elif _note.startswith("anchor_tx_hash=") and not intake_anchor:
+            intake_anchor = _NEWLINE_RE.sub(" ", _note[len("anchor_tx_hash=") :]).strip()
+        elif _note.startswith("tracked_asset=") and not intake_asset:
+            intake_asset = _NEWLINE_RE.sub(" ", _note[len("tracked_asset=") :]).strip()
+
     lines = [
         "========================================================================",
         "TraceCopilot 數位證物同一性與雜湊校驗清單（SHA-256 Manifest）",
@@ -432,6 +441,9 @@ def build_evidence_package(
         f"案件編號（Case ID）      : {case_id}",
         f"區塊鏈別（Chain）        : {manifest_chain}",
         f"目標查詢地址             : {bundle.target_address}",
+        *([f"報案案號／案件備註     : {intake_case_note}"] if intake_case_note else []),
+        *([f"起始交易雜湊值         : {intake_anchor}"] if intake_anchor else []),
+        *([f"重點追蹤幣種           : {intake_asset}"] if intake_asset else []),
         f"規則引擎風險分數         : {result.risk_score or 0} / 100",
         f"納入交易筆數／請求上限   : {bundle.coverage.returned} / {bundle.coverage.requested}",
         f"資料完整度（complete）   : {'完整 (True)' if bundle.coverage.complete else '部分截斷 (False)'}",

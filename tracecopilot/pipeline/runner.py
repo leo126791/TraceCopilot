@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import re
+from collections.abc import Callable, Sequence
 from enum import Enum
 from pathlib import Path
 from typing import Any, Literal
@@ -38,6 +39,7 @@ class _Sentinel(Enum):
 
 
 _UNSET: Literal[_Sentinel.UNSET] = _Sentinel.UNSET
+_CTRL_RE = re.compile(r"[\x00-\x1f\x7f]+")
 
 GraphExporter = Callable[[CaseBundle, list[Finding], Path], tuple[Path, Any]]
 PdfExporter = Callable[..., Path]
@@ -59,6 +61,7 @@ def run_investigation(
     lookup_first_seen: bool = False,
     upstream_hops: int = 1,
     sort_order: Literal["desc", "asc"] = "desc",
+    intake_notes: Sequence[str] = (),
     on_stage: Callable[[str], None] | None = None,
 ) -> PipelineResult:
     """Execute ingest -> detect -> llm -> grounding -> graph -> report with degradation."""
@@ -91,6 +94,19 @@ def run_investigation(
     if not bundle.coverage.complete:
         degraded = True
         warnings.append("資料涵蓋範圍不完整（complete=False），請專責人員留意未涵蓋之交易區段。")
+
+    clean_intake = [
+        _CTRL_RE.sub(" ", note).strip()[:200] for note in intake_notes if note and note.strip()
+    ]
+    clean_intake = [n for n in clean_intake if n]
+    if clean_intake:
+        bundle = bundle.model_copy(
+            update={
+                "coverage": bundle.coverage.model_copy(
+                    update={"notes": [*clean_intake, *bundle.coverage.notes]}
+                )
+            }
+        )
 
     # Stage 2: Deterministic Rule & Dynamic Behavioral Detection
     _notify("2/4 執行確定性異常態樣與動態行為污點偵測中...")

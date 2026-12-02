@@ -135,6 +135,20 @@
           <th>查詢目標地址</th>
           <td colspan="3" class="mono">{{ target_address }}</td>
         </tr>
+        {% if case_note or tracked_asset %}
+        <tr>
+          <th>報案案號／案件備註</th>
+          <td>{{ case_note or '-' }}</td>
+          <th>重點追蹤幣種</th>
+          <td>{{ tracked_asset or '全部幣種' }}</td>
+        </tr>
+        {% endif %}
+        {% if anchor_tx_hash %}
+        <tr>
+          <th>起始交易雜湊值</th>
+          <td colspan="3" class="mono">{{ anchor_tx_hash }}</td>
+        </tr>
+        {% endif %}
         <tr>
           <th>規則引擎風險分數</th>
           <td><strong>{{ risk_score }} / 100</strong>（由確定性規則計算）</td>
