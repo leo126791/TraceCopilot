@@ -31,7 +31,7 @@ from tracecopilot.config import (
     resolve_evm_chain_spec,
 )
 from tracecopilot.domain import CaseBundle, Chain, PipelineResult
-from tracecopilot.ingest import InvalidAddressError, validate_btc_address
+from tracecopilot.ingest import IngestError, InvalidAddressError, validate_btc_address
 from tracecopilot.pipeline import (
     BENCHMARK_CASES,
     PRESET_QA_QUESTIONS,
@@ -40,6 +40,7 @@ from tracecopilot.pipeline import (
     BehavioralRadarSummary,
     BenchmarkLoadResult,
     CaseQAResponse,
+    EvmChainProbeHit,
     ForensicsAnalysis,
     RetrievalSummary,
     add_custom_watchlist_addresses,
@@ -54,10 +55,12 @@ from tracecopilot.pipeline import (
     load_benchmark_case,
     load_case_result,
     load_custom_watchlist,
+    load_evm_bridges,
     load_ofac_watchlist,
     merge_demo_and_user_tags,
     retrieve_case_references,
     run_investigation,
+    scan_evm_multichain_activity,
     upsert_address_tag,
 )
 from tracecopilot.report import FIXED_FOOTER_DISCLAIMER
@@ -66,6 +69,8 @@ from tracecopilot.ui.forensic_views import (
     DirectionFilter,
     TimelineGranularity,
     build_behavioral_baseline_rows,
+    build_bridge_alert_rows,
+    build_bridge_catalog_rows,
     build_btc_cluster_rows,
     build_coinjoin_rows,
     build_custom_watchlist_rows,
@@ -75,6 +80,7 @@ from tracecopilot.ui.forensic_views import (
     build_flow_share_rows,
     build_gas_seeding_rows,
     build_intake_notes,
+    build_multichain_scan_rows,
     build_timeline_view,
     build_watchlist_hit_rows,
     evaluate_anchor_tx,
@@ -443,6 +449,7 @@ def _execute_investigation(
     case_note: str = "",
     tracked_asset: str = "ALL",
     min_amount_raw: str = "0",
+    scan_multichain: bool = False,
     is_jump: bool = False,
 ) -> None:
     if not address.strip():
@@ -536,6 +543,78 @@ def _execute_investigation(
                 **extra_kw,
             )
     _push_navigation_result(new_result)
+    if scan_multichain and selected_chain == Chain.ETHEREUM and new_result.bundle is not None:
+        _run_multichain_quick_scan(
+            new_result.bundle.target_address,
+            base_cfg=base_cfg,
+            etherscan_api_key=etherscan_api_key,
+            free_tier_only=True,
+        )
+
+
+def _run_multichain_quick_scan(
+    address: str,
+    *,
+    base_cfg: AppConfig,
+    etherscan_api_key: str,
+    free_tier_only: bool = True,
+) -> list[EvmChainProbeHit] | None:
+    """Execute Etherscan V2 multi-chain activity probe and cache results in session_state."""
+    if not etherscan_api_key.strip():
+        st.error(
+            "執行 EVM 同地址多鏈快篩須先於左側「API 金鑰與 AI 模型設定」輸入 Etherscan API Key。"
+        )
+        return None
+    try:
+        scan_cfg = load_config(
+            env=build_ui_env(
+                base_cfg=base_cfg,
+                etherscan_api_key=etherscan_api_key,
+                llm_provider="none",
+                llm_api_key="",
+                evm_chain_id=1,
+            )
+        )
+    except ConfigError as exc:
+        st.error(f"多鏈快篩設定驗證失敗：{exc}")
+        return None
+
+    try:
+        if hasattr(st, "status"):
+            with st.status("正在快篩多條 EVM 公鏈活動紀錄...", expanded=True) as scan_box:
+
+                def _on_prog(idx: int, total: int, spec: EvmChainSpec) -> None:
+                    msg = f"快篩 ({idx}/{total})：{spec.display_name}"
+                    scan_box.write(msg)
+                    scan_box.update(label=msg)
+
+                hits = scan_evm_multichain_activity(
+                    address,
+                    scan_cfg,
+                    free_tier_only=free_tier_only,
+                    on_progress=_on_prog,
+                )
+                active_n = sum(1 for h in hits if h.has_activity)
+                scan_box.update(
+                    label=f"多鏈快篩完成：已掃描 {len(hits)} 條 EVM 鏈，其中 {active_n} 條發現公開交易紀錄",
+                    state="complete",
+                    expanded=False,
+                )
+        else:
+            with st.spinner("正在快篩多條 EVM 公鏈活動紀錄..."):
+                hits = scan_evm_multichain_activity(
+                    address,
+                    scan_cfg,
+                    free_tier_only=free_tier_only,
+                )
+    except (ConfigError, IngestError) as exc:
+        st.error(f"EVM 多鏈快篩執行失敗：{exc}")
+        return None
+
+    cache = dict(st.session_state.get("multichain_scan_cache", {}))
+    cache[address.strip().lower()] = hits
+    st.session_state["multichain_scan_cache"] = cache
+    return hits
 
 
 def _render_semantic_retrieval_section(
@@ -718,6 +797,128 @@ def _render_watchlist_and_poison_section(
         )
     else:
         st.caption("本查詢範圍內未檢出零元移轉、極小額粉塵或首尾同碼模仿地址。")
+
+
+def _render_crosschain_bridge_and_scan_section(
+    bundle: CaseBundle,
+    forensics: ForensicsAnalysis,
+    *,
+    base_cfg: AppConfig | None,
+    etherscan_api_key: str,
+    user_tags: dict[str, AddressTag] | None,
+) -> None:
+    """Render offline bridge contract screening and live Etherscan V2 multi-chain quick-scan."""
+    if bundle.chain != Chain.ETHEREUM:
+        return
+
+    st.divider()
+    st.subheader("公開跨鏈橋合約互動檢核與 EVM 同地址多鏈快篩")
+    if forensics.bridge_alerts:
+        st.warning(
+            f"注意：本案檢出 {len(forensics.bridge_alerts)} 組與官方公開跨鏈橋合約之互動紀錄，"
+            "資金可能涉及跨鏈轉出或轉入，建議搭配下方「同地址多鏈快篩」或切換目標鏈續追。"
+        )
+        st.dataframe(
+            pd.DataFrame(build_bridge_alert_rows(forensics.bridge_alerts, user_tags=user_tags)),
+            use_container_width=True,
+            hide_index=True,
+        )
+        hop_peers: dict[int, str] = {}
+        current_id = bundle.evm_chain_id or 1
+        for br in forensics.bridge_alerts:
+            if br.peer_chain_id > 0 and br.peer_chain_id != current_id:
+                hop_peers.setdefault(br.peer_chain_id, br.peer_network)
+        if hop_peers:
+            hop_cols = st.columns(min(len(hop_peers), 3))
+            for idx, (peer_cid, peer_name) in enumerate(hop_peers.items()):
+                with hop_cols[idx % len(hop_cols)]:
+                    if st.button(
+                        f"切換至 {peer_name} 續追此地址",
+                        key=f"bridge_hop_{bundle.case_id}_{peer_cid}",
+                        use_container_width=True,
+                    ):
+                        st.session_state["pending_investigate_address"] = bundle.target_address
+                        st.session_state["pending_investigate_chain"] = Chain.ETHEREUM
+                        st.session_state["pending_investigate_evm_chain_id"] = peer_cid
+                        st.rerun()
+    else:
+        st.caption(
+            f"已離線比對 {forensics.checked_bridge_count} 筆同鏈官方公開跨鏈橋合約，未檢出直接互動。"
+        )
+
+    with st.expander("檢視內建官方公開跨鏈橋合約清單（純離線比對，零外部連線）", expanded=False):
+        bridge_entries = load_evm_bridges()
+        if bridge_entries:
+            st.caption(f"內建各公鏈官方文件驗證之標準跨鏈橋合約（共 {len(bridge_entries)} 筆）：")
+            st.dataframe(
+                pd.DataFrame(build_bridge_catalog_rows(bridge_entries)),
+                use_container_width=True,
+                hide_index=True,
+            )
+
+    st.write("**EVM 同地址多鏈活動快篩（Etherscan API V2）**")
+    st.caption(
+        "由於 EVM 相容鏈共用同一組 0x 錢包地址格式，可一鍵快篩此地址於 Ethereum、Polygon PoS、"
+        "Arbitrum One、Linea、Scroll、Mantle 等公鏈是否留有公開交易足跡。"
+    )
+    mc_col1, mc_col2 = st.columns(2)
+    with mc_col1:
+        include_paid = st.checkbox(
+            "一併探測需付費金鑰之 EVM 鏈（BSC／Base／OP／Avalanche）",
+            value=False,
+            key=f"mc_include_paid_{bundle.case_id}",
+        )
+    with mc_col2:
+        if (
+            st.button(
+                "執行同地址多鏈快篩",
+                key=f"mc_scan_btn_{bundle.case_id}",
+                use_container_width=True,
+            )
+            and base_cfg is not None
+        ):
+            _run_multichain_quick_scan(
+                bundle.target_address,
+                base_cfg=base_cfg,
+                etherscan_api_key=etherscan_api_key,
+                free_tier_only=not bool(include_paid),
+            )
+
+    raw_cache = st.session_state.get("multichain_scan_cache", {})
+    cached_hits = (
+        raw_cache.get(bundle.target_address.lower()) if isinstance(raw_cache, dict) else None
+    )
+    if isinstance(cached_hits, list) and cached_hits:
+        active_chain_id = bundle.evm_chain_id or 1
+        active_hits = [h for h in cached_hits if h.has_activity]
+        other_active = [h for h in active_hits if h.chain_id != active_chain_id]
+        st.info(
+            f"快篩摘要：已掃描 {len(cached_hits)} 條 EVM 公鏈，共於 {len(active_hits)} 條鏈發現公開交易紀錄"
+            + (
+                f"（除目前鏈外，另發現 {len(other_active)} 條跨鏈活動足跡）。"
+                if other_active
+                else "（其他受測公鏈無近期公開紀錄）。"
+            )
+        )
+        st.dataframe(
+            pd.DataFrame(build_multichain_scan_rows(cached_hits, active_chain_id=active_chain_id)),
+            use_container_width=True,
+            hide_index=True,
+        )
+        if other_active:
+            st.caption("點擊下方按鈕即可直接切換至該鏈對同一地址執行完整金流分析與圖譜繪製：")
+            jump_cols = st.columns(min(len(other_active), 3))
+            for idx, hit in enumerate(other_active):
+                with jump_cols[idx % len(jump_cols)]:
+                    if st.button(
+                        f"切換至 {hit.display_name} 深入分析",
+                        key=f"mc_hop_{bundle.case_id}_{hit.chain_id}",
+                        use_container_width=True,
+                    ):
+                        st.session_state["pending_investigate_address"] = bundle.target_address
+                        st.session_state["pending_investigate_chain"] = Chain.ETHEREUM
+                        st.session_state["pending_investigate_evm_chain_id"] = hit.chain_id
+                        st.rerun()
 
 
 def _render_timeline_and_exposure_tab(
@@ -1170,6 +1371,7 @@ def _render_result(
     result: PipelineResult,
     *,
     base_cfg: AppConfig | None = None,
+    etherscan_api_key: str = "",
     llm_provider: str = "none",
     llm_api_key: str = "",
     llm_model: str = "",
@@ -1247,6 +1449,31 @@ def _render_result(
         st.info(
             "目前檢視模式：首筆／案發初期交易視窗（sort=asc，由錢包創立首筆交易往後擷取，可避開事後垃圾空投與粉塵干擾）。"
         )
+    if forensics.bridge_alerts:
+        bridge_names = "、".join(
+            dict.fromkeys(f"{b.protocol_name} → {b.peer_network}" for b in forensics.bridge_alerts)
+        )
+        st.warning(
+            f"跨鏈橋互動提示：檢出 {len(forensics.bridge_alerts)} 組與官方公開跨鏈橋合約之互動（{bridge_names}）；"
+            "可於「異常態樣與動態雷達」分頁檢視明細並執行 EVM 同地址多鏈快篩。"
+        )
+    raw_mc_cache = st.session_state.get("multichain_scan_cache", {})
+    top_mc_hits = (
+        raw_mc_cache.get(bundle.target_address.lower())
+        if bundle.chain == Chain.ETHEREUM and isinstance(raw_mc_cache, dict)
+        else None
+    )
+    if isinstance(top_mc_hits, list):
+        other_chains = [
+            h.display_name
+            for h in top_mc_hits
+            if h.has_activity and h.chain_id != (bundle.evm_chain_id or 1)
+        ]
+        if other_chains:
+            st.info(
+                f"同地址跨鏈快篩提示：此 0x 地址另於 {len(other_chains)} 條 EVM 公鏈發現公開交易紀錄"
+                f"（{'、'.join(other_chains)}），可於下方一鍵切換目標鏈續追。"
+            )
     if active_bench is not None:
         _render_benchmark_walkthrough_banner(active_bench)
     col1, col2, col3, col4 = st.columns(4)
@@ -1292,6 +1519,14 @@ def _render_result(
             st.dataframe(pd.DataFrame(motivation_rows), use_container_width=True, hide_index=True)
 
         _render_dynamic_behavior_section(result, radar, render_top_alerts=False)
+
+        _render_crosschain_bridge_and_scan_section(
+            bundle,
+            forensics,
+            base_cfg=base_cfg,
+            etherscan_api_key=etherscan_api_key,
+            user_tags=effective_tags,
+        )
 
         _render_watchlist_and_poison_section(
             bundle,
@@ -1742,6 +1977,13 @@ def _render_intake_panel(
                     max_value=3,
                     value=2,
                 )
+                scan_multichain = False
+                if chain_label == "Ethereum":
+                    scan_multichain = st.checkbox(
+                        "同步快篩同地址於 6 條免費層 EVM 公鏈之活動",
+                        value=False,
+                        key="scan_multichain_evm_checkbox",
+                    )
             with adv_right:
                 st.write("**過濾門檻與雜訊排除**")
                 global_min_amount_raw = st.text_input(
@@ -1792,6 +2034,7 @@ def _render_intake_panel(
                 case_note=case_note,
                 tracked_asset=TRACKED_ASSET_OPTIONS.get(tracked_label, "ALL"),
                 min_amount_raw=global_min_amount_raw,
+                scan_multichain=bool(scan_multichain),
                 is_jump=is_jump,
             )
 
@@ -1829,6 +2072,7 @@ def main() -> None:
         _render_result(
             current_result,
             base_cfg=base_cfg,
+            etherscan_api_key=etherscan_api_key,
             llm_provider=llm_provider,
             llm_api_key=llm_api_key,
             llm_model=llm_model,

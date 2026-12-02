@@ -24,8 +24,11 @@ from tracecopilot.pipeline import (
     AddressTag,
     ArtifactDigest,
     BehavioralRadarSummary,
+    BridgeContractEntry,
+    BridgeInteractionAlert,
     BtcHeuristicCluster,
     DustPoisonAlert,
+    EvmChainProbeHit,
     FlowShareItem,
     ForensicsAnalysis,
     GasSeedingAlert,
@@ -721,4 +724,98 @@ def build_flow_motivation_rows(
             }
         )
 
+    if forensics.bridge_alerts:
+        rows.append(
+            {
+                "觸發特徵": "公開跨鏈橋合約互動（疑似跨鏈轉移）",
+                "為什麼金流會這樣走？（常見實務成因解讀）": (
+                    "資金打入或源自跨鏈橋合約（如 Polygon／Arbitrum／Linea／Scroll／Ronin Bridge），"
+                    "係將資產於原鏈鎖定／銷毀並於另一條公鏈鑄造／釋放，實務上常見於切斷單鏈金流追蹤視角或轉往低手續費 L2 分流。"
+                ),
+                "專責人員複核重點": "執行『EVM 同地址多鏈快篩』確認同一 0x 地址是否於對端鏈收款，或核對橋接合約交易時間與金額。",
+            }
+        )
+
+    return rows
+
+
+_BRIDGE_DIRECTION_ZH: dict[str, str] = {
+    "outbound_deposit": "轉出至跨鏈橋（疑似跨鏈出金）",
+    "inbound_release": "自跨鏈橋轉入（疑似跨鏈入金）",
+    "hop_interaction": "上下游關聯節點與跨鏈橋互動",
+}
+
+
+def build_bridge_alert_rows(
+    alerts: Sequence[BridgeInteractionAlert],
+    *,
+    user_tags: Mapping[str, AddressTag] | None = None,
+) -> list[dict[str, str]]:
+    """Format offline official cross-chain bridge interaction alerts for UI display."""
+    return [
+        {
+            "跨鏈橋協定": f"{a.protocol_name} ({a.contract_role})",
+            "互動方向": _BRIDGE_DIRECTION_ZH.get(a.direction, a.direction),
+            "對端目標網路提示": a.peer_network,
+            "合計金額": a.amount_display,
+            "涉及筆數": str(a.tx_count),
+            "跨鏈橋合約地址": _fmt_addr_tag(a.bridge_address, user_tags),
+            "代表 TxHash": ", ".join(a.tx_hashes[:3]),
+            "複核提示": a.summary_zh,
+        }
+        for a in alerts
+    ]
+
+
+def build_bridge_catalog_rows(
+    entries: Sequence[BridgeContractEntry],
+) -> list[dict[str, str]]:
+    """Format documented official bridge contract catalog entries for UI inspection."""
+    return [
+        {
+            "所屬 Chain ID": str(e.chain_id),
+            "跨鏈橋協定": e.protocol_name,
+            "合約角色": e.contract_role,
+            "對端網路": e.peer_network,
+            "合約地址": e.address,
+            "查證日期": e.verified_on,
+            "官方文件來源": e.source_url,
+        }
+        for e in entries
+    ]
+
+
+def build_multichain_scan_rows(
+    hits: Sequence[EvmChainProbeHit],
+    *,
+    active_chain_id: int | None = None,
+) -> list[dict[str, str]]:
+    """Format Etherscan V2 same-address multi-chain activity probe hits in UTC+8."""
+    rows: list[dict[str, str]] = []
+    for h in hits:
+        is_current = active_chain_id is not None and h.chain_id == active_chain_id
+        chain_title = f"{h.display_name}（目前檢視中）" if is_current else h.display_name
+        if h.has_activity:
+            status_zh = "發現公開交易紀錄"
+        elif h.error_note:
+            status_zh = f"探測受限（{h.error_note}）"
+        else:
+            status_zh = "無近期公開紀錄"
+        latest_taipei = (
+            h.latest_tx_utc.astimezone(_TAIPEI_TZ).strftime("%Y-%m-%d %H:%M:%S UTC+8")
+            if h.latest_tx_utc is not None
+            else "-"
+        )
+        rows.append(
+            {
+                "EVM 公鏈網路": chain_title,
+                "Chain ID": str(h.chain_id),
+                "活動快篩結果": status_zh,
+                "近期主幣筆數（抽樣上限 5）": str(h.sample_native_count),
+                "近期代幣筆數（抽樣上限 5）": str(h.sample_token_count),
+                "偵測幣種": "、".join(h.sample_assets) if h.sample_assets else "-",
+                "最近交易時間（UTC+8）": latest_taipei,
+                "最近一筆 TxHash": h.latest_tx_hash or "-",
+            }
+        )
     return rows

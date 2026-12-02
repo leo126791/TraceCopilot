@@ -21,7 +21,11 @@ from tracecopilot.ingest.errors import (
     RateLimitError,
     UpstreamAPIError,
 )
-from tracecopilot.ingest.etherscan import EtherscanClient
+from tracecopilot.ingest.etherscan import (
+    EtherscanClient,
+    EvmChainProbeHit,
+    probe_evm_multichain_activity,
+)
 from tracecopilot.ingest.http import RetryingHttpClient, TokenBucketRateLimiter
 from tracecopilot.ingest.upstream import enrich_bundle_with_upstream_hops
 
@@ -73,6 +77,7 @@ def ingest_address(
 __all__ = [
     "BlockstreamClient",
     "EtherscanClient",
+    "EvmChainProbeHit",
     "IngestError",
     "InvalidAddressError",
     "QuotaExhaustedError",
@@ -84,6 +89,7 @@ __all__ = [
     "format_eth_checksum",
     "ingest_address",
     "normalize_eth_address",
+    "probe_evm_multichain_activity",
     "validate_address",
     "validate_btc_address",
 ]

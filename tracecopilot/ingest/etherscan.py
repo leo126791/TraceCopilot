@@ -4,12 +4,19 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Literal
 
-from tracecopilot.config import DataSourceConfig, resolve_evm_chain_spec
+from tracecopilot.config import (
+    DataSourceConfig,
+    EvmChainSpec,
+    load_evm_chains_catalog,
+    resolve_evm_chain_spec,
+)
 from tracecopilot.domain import CaseBundle, Chain, Coverage, EvmTransfer, Provenance
 from tracecopilot.ingest.addresses import normalize_eth_address
 from tracecopilot.ingest.errors import (
@@ -30,6 +37,24 @@ _PAID_PLAN_MARKERS = (
 _QUOTA_MARKERS = ("daily limit", "quota", "exhausted", "free tier", "credit")
 _RATE_LIMIT_MARKERS = ("rate limit", "max calls per sec")
 _EMPTY_MARKERS = ("no transactions found", "no records found")
+
+
+@dataclass(frozen=True)
+class EvmChainProbeHit:
+    """Lightweight activity probe result for one Etherscan V2 EVM network."""
+
+    chain_id: int
+    chain_key: str
+    display_name: str
+    native_symbol: str
+    free_tier: bool
+    has_activity: bool
+    sample_native_count: int
+    sample_token_count: int
+    sample_assets: tuple[str, ...]
+    latest_tx_utc: datetime | None
+    latest_tx_hash: str
+    error_note: str = ""
 
 
 def _sanitize_asset_symbol(raw: str) -> str:
@@ -276,6 +301,89 @@ class EtherscanClient:
 
         return min(earliest_candidates) if earliest_candidates else None
 
+    def probe_chain_activity(
+        self,
+        address: str,
+        chain_spec: EvmChainSpec,
+        *,
+        sample_offset: int = 5,
+    ) -> EvmChainProbeHit:
+        """Probe recent native + ERC-20 activity for ``address`` on ``chain_spec``."""
+        normalized_addr = normalize_eth_address(address)
+        api_key = self._cfg.require_etherscan_api_key()
+        bounded_offset = max(1, min(sample_offset, 20))
+
+        native_rows: list[dict[str, Any]] = []
+        token_rows: list[dict[str, Any]] = []
+        errors: list[str] = []
+
+        for action in ("txlist", "tokentx"):
+            params: dict[str, str | int] = {
+                "chainid": chain_spec.chain_id,
+                "module": "account",
+                "action": action,
+                "address": normalized_addr,
+                "page": 1,
+                "offset": bounded_offset,
+                "sort": "desc",
+                "apikey": api_key,
+            }
+            try:
+                rows: list[dict[str, Any]] = self._http.get_json(
+                    self._cfg.etherscan_base_url,
+                    params=params,
+                    validate_json=_validate_etherscan_envelope,
+                )
+            except IngestError as exc:
+                errors.append(f"{action}: {exc}")
+                continue
+            if action == "txlist":
+                native_rows = rows
+            else:
+                token_rows = rows
+
+        assets: list[str] = []
+        if native_rows:
+            assets.append(_sanitize_asset_symbol(chain_spec.native_symbol))
+        for row in token_rows:
+            sym = _sanitize_asset_symbol(str(row.get("tokenSymbol") or ""))
+            if sym and sym not in assets:
+                assets.append(sym)
+
+        latest_candidates: list[tuple[datetime, str]] = []
+        for row in (*native_rows, *token_rows):
+            raw_ts = row.get("timeStamp")
+            raw_hash = str(row.get("hash") or "").strip().lower()
+            if raw_ts is None or not raw_hash:
+                continue
+            try:
+                ts = datetime.fromtimestamp(int(str(raw_ts)), tz=UTC)
+            except (ValueError, OverflowError):
+                continue
+            latest_candidates.append((ts, raw_hash))
+
+        latest_tx_utc: datetime | None = None
+        latest_tx_hash = ""
+        if latest_candidates:
+            latest_candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+            latest_tx_utc, latest_tx_hash = latest_candidates[0]
+
+        has_activity = bool(native_rows or token_rows)
+        return EvmChainProbeHit(
+            chain_id=chain_spec.chain_id,
+            chain_key=chain_spec.key,
+            display_name=chain_spec.display_name,
+            native_symbol=_sanitize_asset_symbol(chain_spec.native_symbol),
+            free_tier=chain_spec.free_tier,
+            has_activity=has_activity,
+            sample_native_count=len(native_rows),
+            sample_token_count=len(token_rows),
+            sample_assets=tuple(assets),
+            latest_tx_utc=latest_tx_utc,
+            latest_tx_hash=latest_tx_hash,
+            error_note="；".join(errors),
+        )
+
     def fetch_case(
         self,
         address: str,
@@ -430,3 +538,44 @@ class EtherscanClient:
                 notes=notes,
             ),
         )
+
+
+def probe_evm_multichain_activity(
+    address: str,
+    cfg: DataSourceConfig,
+    *,
+    chain_specs: Sequence[EvmChainSpec] | None = None,
+    free_tier_only: bool = True,
+    sample_offset: int = 5,
+    data_dir: Path = Path("data"),
+    http_client: RetryingHttpClient | None = None,
+    retry_wait_s: float = 0.5,
+    on_progress: Callable[[int, int, EvmChainSpec], None] | None = None,
+) -> list[EvmChainProbeHit]:
+    """Quick-scan an EVM ``0x`` address across multiple Etherscan V2 networks.
+
+    Shares one ``RetryingHttpClient`` so ``cfg.etherscan_rps`` rate limiting is enforced
+    across all probed chains.
+    """
+    normalized_addr = normalize_eth_address(address)
+    cfg.require_etherscan_api_key()
+
+    specs = list(chain_specs) if chain_specs is not None else list(load_evm_chains_catalog().chains)
+    if free_tier_only:
+        specs = [s for s in specs if s.free_tier]
+
+    client = EtherscanClient(
+        cfg,
+        data_dir=data_dir,
+        http_client=http_client,
+        retry_wait_s=retry_wait_s,
+    )
+    results: list[EvmChainProbeHit] = []
+    total = len(specs)
+    for idx, spec in enumerate(specs, start=1):
+        if on_progress is not None:
+            on_progress(idx, total, spec)
+        results.append(
+            client.probe_chain_activity(normalized_addr, spec, sample_offset=sample_offset)
+        )
+    return results

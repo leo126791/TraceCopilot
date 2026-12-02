@@ -23,6 +23,7 @@ from tracecopilot.domain import BtcTransaction, CaseBundle, Chain, EvmTransfer
 
 DEFAULT_FORENSICS_TOML = Path("config/forensics.toml")
 DEFAULT_OFAC_TOML = Path("config/ofac_sdn.toml")
+DEFAULT_BRIDGES_TOML = Path("config/evm_bridges.toml")
 _SAFE_SYMBOL_RE = re.compile(r"[A-Za-z0-9 ._\-]{1,32}")
 _INVALID_ASSET_PLACEHOLDER = "<invalid-token-name>"
 
@@ -158,6 +159,42 @@ class GasSeedingAlert:
     summary_zh: str
 
 
+BridgeDirection = Literal["outbound_deposit", "inbound_release", "hop_interaction"]
+
+
+@dataclass(frozen=True)
+class BridgeContractEntry:
+    """Documented official cross-chain bridge contract from ``config/evm_bridges.toml``."""
+
+    chain_id: int
+    address: str
+    protocol_name: str
+    contract_role: str
+    peer_network: str
+    peer_chain_id: int
+    source_url: str
+    verified_on: str
+
+
+@dataclass(frozen=True)
+class BridgeInteractionAlert:
+    """Deterministic match when case transactions interact with a documented bridge contract."""
+
+    bridge_address: str
+    protocol_name: str
+    contract_role: str
+    direction: BridgeDirection
+    peer_network: str
+    peer_chain_id: int
+    asset_symbol: str
+    total_amount: Decimal
+    amount_display: str
+    tx_count: int
+    tx_hashes: tuple[str, ...]
+    source_url: str
+    summary_zh: str
+
+
 @dataclass(frozen=True)
 class ForensicsAnalysis:
     """Aggregated deterministic forensic signals for a ``CaseBundle``."""
@@ -173,6 +210,8 @@ class ForensicsAnalysis:
     watchlist_hits: tuple[WatchlistHit, ...]
     checked_watchlist_count: int
     gas_seeding_alerts: tuple[GasSeedingAlert, ...] = ()
+    bridge_alerts: tuple[BridgeInteractionAlert, ...] = ()
+    checked_bridge_count: int = 0
 
 
 def make_tx_filter_key(tx: EvmTransfer | BtcTransaction) -> str:
@@ -940,17 +979,139 @@ def detect_gas_fee_seeding(
     return tuple(alerts)
 
 
+def load_evm_bridges(path: Path = DEFAULT_BRIDGES_TOML) -> list[BridgeContractEntry]:
+    """Load documented official cross-chain bridge contracts from ``config/evm_bridges.toml``."""
+    if not path.is_file():
+        return []
+    try:
+        with path.open("rb") as fh:
+            raw = tomllib.load(fh)
+    except (OSError, tomllib.TOMLDecodeError):
+        return []
+
+    raw_items = raw.get("bridges")
+    if not isinstance(raw_items, list):
+        return []
+
+    entries: list[BridgeContractEntry] = []
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        addr = normalize_watchlist_key(str(item.get("address") or ""))
+        protocol = str(item.get("protocol_name") or "").strip()
+        if not addr or not protocol:
+            continue
+        try:
+            chain_id = int(str(item.get("chain_id", 1)))
+            peer_chain_id = int(str(item.get("peer_chain_id", 0)))
+        except ValueError:
+            continue
+        entries.append(
+            BridgeContractEntry(
+                chain_id=chain_id,
+                address=addr,
+                protocol_name=protocol,
+                contract_role=str(item.get("contract_role") or "Bridge Contract").strip(),
+                peer_network=str(item.get("peer_network") or "跨鏈網路").strip(),
+                peer_chain_id=peer_chain_id,
+                source_url=str(item.get("source_url") or "").strip(),
+                verified_on=str(item.get("verified_on") or "").strip(),
+            )
+        )
+    return entries
+
+
+def detect_bridge_interactions(
+    bundle: CaseBundle,
+    bridge_entries: Sequence[BridgeContractEntry] | None = None,
+) -> tuple[BridgeInteractionAlert, ...]:
+    """Match EVM transfers against documented official cross-chain bridge contracts."""
+    if bundle.chain != Chain.ETHEREUM:
+        return ()
+
+    entries = list(bridge_entries) if bridge_entries is not None else load_evm_bridges()
+    active_chain_id = bundle.evm_chain_id or 1
+    by_addr: dict[str, BridgeContractEntry] = {
+        normalize_watchlist_key(e.address): e for e in entries if e.chain_id == active_chain_id
+    }
+    if not by_addr:
+        return ()
+
+    target_norm = normalize_watchlist_key(bundle.target_address)
+    grouped: dict[tuple[str, BridgeDirection, str], list[EvmTransfer]] = defaultdict(list)
+
+    for tx in bundle.transactions:
+        if not isinstance(tx, EvmTransfer) or tx.amount <= Decimal(0):
+            continue
+        from_norm = normalize_watchlist_key(tx.from_addr)
+        to_norm = normalize_watchlist_key(tx.to_addr or "")
+        safe_sym = _sanitize_symbol(tx.asset_symbol)
+
+        if to_norm in by_addr:
+            direction: BridgeDirection = (
+                "outbound_deposit" if from_norm == target_norm else "hop_interaction"
+            )
+            grouped[(to_norm, direction, safe_sym)].append(tx)
+        elif from_norm in by_addr:
+            direction = "inbound_release" if to_norm == target_norm else "hop_interaction"
+            grouped[(from_norm, direction, safe_sym)].append(tx)
+
+    alerts: list[BridgeInteractionAlert] = []
+    for (bridge_norm, direction, safe_sym), txs in sorted(grouped.items()):
+        entry = by_addr[bridge_norm]
+        total_amt = sum((t.amount for t in txs), Decimal(0))
+        tx_hashes = tuple(dict.fromkeys(t.tx_hash for t in txs))
+        amt_disp = f"{total_amt} {safe_sym}"
+        if direction == "outbound_deposit":
+            dir_zh = "轉出至跨鏈橋合約（疑似跨鏈出金）"
+            action_hint = f"建議切換至 {entry.peer_network} 或執行同地址多鏈快篩續追後續金流"
+        elif direction == "inbound_release":
+            dir_zh = "自跨鏈橋合約轉入（疑似跨鏈入金）"
+            action_hint = (
+                f"資金可能源自 {entry.peer_network} 跨鏈轉入，建議搭配多鏈快篩複核上游來源"
+            )
+        else:
+            dir_zh = "上下游關聯地址與跨鏈橋合約互動"
+            action_hint = f"關聯節點涉及 {entry.peer_network} 跨鏈橋合約，供專責人員複核跨鏈斷點"
+
+        alerts.append(
+            BridgeInteractionAlert(
+                bridge_address=entry.address,
+                protocol_name=entry.protocol_name,
+                contract_role=entry.contract_role,
+                direction=direction,
+                peer_network=entry.peer_network,
+                peer_chain_id=entry.peer_chain_id,
+                asset_symbol=safe_sym,
+                total_amount=total_amt,
+                amount_display=amt_disp,
+                tx_count=len(txs),
+                tx_hashes=tx_hashes,
+                source_url=entry.source_url,
+                summary_zh=(
+                    f"檢出與官方公開跨鏈橋合約 {entry.protocol_name}（{entry.contract_role}）之"
+                    f"{dir_zh}（共 {len(txs)} 筆，合計 {amt_disp}）；{action_hint}（公開合約清單提示，非自動認定）。"
+                ),
+            )
+        )
+
+    alerts.sort(key=lambda a: (-a.total_amount, a.protocol_name, a.bridge_address))
+    return tuple(alerts)
+
+
 def run_forensics_analysis(
     bundle: CaseBundle,
     *,
     thresholds: ForensicsThresholds | None = None,
     watchlist_entries: Sequence[WatchlistEntry] | None = None,
+    bridge_entries: Sequence[BridgeContractEntry] | None = None,
 ) -> ForensicsAnalysis:
     """Run all deterministic forensic checks on ``bundle``."""
     active_thresholds = thresholds if thresholds is not None else load_forensics_thresholds()
     active_watchlist = (
         list(watchlist_entries) if watchlist_entries is not None else load_ofac_watchlist()
     )
+    active_bridges = list(bridge_entries) if bridge_entries is not None else load_evm_bridges()
 
     dust_alerts, noisy_keys, noisy_hashes = detect_poisoning_and_dust(bundle, active_thresholds)
     inbound, outbound, hop2, clusters, coinjoins = analyze_flow_exposure_and_clusters(
@@ -959,6 +1120,13 @@ def run_forensics_analysis(
     chain_watchlist_count = sum(1 for e in active_watchlist if e.chain == bundle.chain.value)
     hits = match_sanctions_watchlist(bundle, active_watchlist)
     gas_alerts = detect_gas_fee_seeding(bundle, active_thresholds)
+    active_chain_id = bundle.evm_chain_id or 1
+    checked_bridges = (
+        sum(1 for b in active_bridges if b.chain_id == active_chain_id)
+        if bundle.chain == Chain.ETHEREUM
+        else 0
+    )
+    bridge_alerts = detect_bridge_interactions(bundle, active_bridges)
 
     return ForensicsAnalysis(
         dust_poison_alerts=dust_alerts,
@@ -972,4 +1140,6 @@ def run_forensics_analysis(
         watchlist_hits=hits,
         checked_watchlist_count=chain_watchlist_count,
         gas_seeding_alerts=gas_alerts,
+        bridge_alerts=bridge_alerts,
+        checked_bridge_count=checked_bridges,
     )

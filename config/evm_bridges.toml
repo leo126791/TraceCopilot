@@ -1,0 +1,147 @@
+# Offline official canonical cross-chain bridge contracts catalog (verified 2026-12-02).
+# Per SKILL.md §4-A-4 & §7:
+# - Strictly offline matching (zero external requests).
+# - Only includes documented official protocol bridge / gateway contracts with traceable official sources.
+# - Matches produce neutral compliance prompts ("疑似透過公開跨鏈橋合約轉出／轉入") for analyst review.
+
+catalog_version = "2026-12-02"
+
+[[bridges]]
+chain_id = 1
+address = "0xa0c68c638235ee32657e8f720a23cec1bfc77c77"
+protocol_name = "Polygon PoS Bridge"
+contract_role = "RootChainManagerProxy"
+peer_network = "Polygon PoS"
+peer_chain_id = 137
+source_url = "https://docs.polygon.technology/pos/reference/contracts/"
+verified_on = "2026-12-02"
+
+[[bridges]]
+chain_id = 1
+address = "0x40ec5b33f54e0e8a33a975908c5ba1c14e5bbbdf"
+protocol_name = "Polygon PoS Bridge"
+contract_role = "ERC20PredicateProxy"
+peer_network = "Polygon PoS"
+peer_chain_id = 137
+source_url = "https://docs.polygon.technology/pos/reference/contracts/"
+verified_on = "2026-12-02"
+
+[[bridges]]
+chain_id = 1
+address = "0x8315177ab297ba92a06054ce80a67ed4dbd7ed3a"
+protocol_name = "Arbitrum One Canonical Bridge"
+contract_role = "Arbitrum Bridge"
+peer_network = "Arbitrum One"
+peer_chain_id = 42161
+source_url = "https://docs.arbitrum.io/build-decentralized-apps/reference/contract-addresses"
+verified_on = "2026-12-02"
+
+[[bridges]]
+chain_id = 1
+address = "0x4dbd4fc535ac27206064b68ffcf827b0a60bab3f"
+protocol_name = "Arbitrum One Canonical Bridge"
+contract_role = "Delayed Inbox"
+peer_network = "Arbitrum One"
+peer_chain_id = 42161
+source_url = "https://docs.arbitrum.io/build-decentralized-apps/reference/contract-addresses"
+verified_on = "2026-12-02"
+
+[[bridges]]
+chain_id = 1
+address = "0xd19d4b5d358258f05d7b411e21a1460d11b0876f"
+protocol_name = "Linea Canonical Bridge"
+contract_role = "L1MessageService"
+peer_network = "Linea Mainnet"
+peer_chain_id = 59144
+source_url = "https://docs.linea.build/developers/quickstart/info-contracts"
+verified_on = "2026-12-02"
+
+[[bridges]]
+chain_id = 1
+address = "0xf8b1378579659d8f7ee5f3c929c2f3e332e41fd6"
+protocol_name = "Scroll Canonical Bridge"
+contract_role = "L1GatewayRouter"
+peer_network = "Scroll Mainnet"
+peer_chain_id = 534352
+source_url = "https://docs.scroll.io/en/developers/scroll-contracts/"
+verified_on = "2026-12-02"
+
+[[bridges]]
+chain_id = 1
+address = "0x6774bcbd5cecef1336b5300fb5186a12ddd8b367"
+protocol_name = "Scroll Canonical Bridge"
+contract_role = "L1ScrollMessenger"
+peer_network = "Scroll Mainnet"
+peer_chain_id = 534352
+source_url = "https://docs.scroll.io/en/developers/scroll-contracts/"
+verified_on = "2026-12-02"
+
+[[bridges]]
+chain_id = 1
+address = "0x95fc37a27a2f68e3a647cdc081f0a89bb47c3012"
+protocol_name = "Mantle Canonical Bridge"
+contract_role = "L1StandardBridge"
+peer_network = "Mantle Mainnet"
+peer_chain_id = 5000
+source_url = "https://docs.mantle.xyz/network/system-information/contract-addresses"
+verified_on = "2026-12-02"
+
+[[bridges]]
+chain_id = 5000
+address = "0x4200000000000000000000000000000000000010"
+protocol_name = "Mantle Canonical Bridge"
+contract_role = "L2StandardBridge"
+peer_network = "Ethereum Mainnet"
+peer_chain_id = 1
+source_url = "https://docs.mantle.xyz/network/system-information/contract-addresses"
+verified_on = "2026-12-02"
+
+[[bridges]]
+chain_id = 1
+address = "0x99c9fc46f92e8a1c0dec1b1747d010903e884be1"
+protocol_name = "OP Mainnet Standard Bridge"
+contract_role = "L1StandardBridge"
+peer_network = "OP Mainnet"
+peer_chain_id = 10
+source_url = "https://docs.optimism.io/chain/addresses"
+verified_on = "2026-12-02"
+
+[[bridges]]
+chain_id = 10
+address = "0x4200000000000000000000000000000000000010"
+protocol_name = "OP Mainnet Standard Bridge"
+contract_role = "L2StandardBridge"
+peer_network = "Ethereum Mainnet"
+peer_chain_id = 1
+source_url = "https://docs.optimism.io/chain/addresses"
+verified_on = "2026-12-02"
+
+[[bridges]]
+chain_id = 1
+address = "0x3154cf16ccdb4c6d922629664174b904d80f2c35"
+protocol_name = "Base Standard Bridge"
+contract_role = "L1StandardBridge"
+peer_network = "Base Mainnet"
+peer_chain_id = 8453
+source_url = "https://docs.base.org/docs/contracts/"
+verified_on = "2026-12-02"
+
+[[bridges]]
+chain_id = 8453
+address = "0x4200000000000000000000000000000000000010"
+protocol_name = "Base Standard Bridge"
+contract_role = "L2StandardBridge"
+peer_network = "Ethereum Mainnet"
+peer_chain_id = 1
+source_url = "https://docs.base.org/docs/contracts/"
+verified_on = "2026-12-02"
+
+[[bridges]]
+chain_id = 1
+address = "0x1a2a1c938ce3ec39b6d47113c7955baa9dd454f2"
+protocol_name = "Ronin Bridge"
+contract_role = "Mainchain Gateway Proxy"
+peer_network = "Ronin Network"
+peer_chain_id = 0
+source_url = "https://docs.skymavis.com/ronin/smart-contracts"
+verified_on = "2026-12-02"

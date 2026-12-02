@@ -58,3 +58,14 @@
   * 向量嵌入：`POST /v1/embeddings`，模型 `Embedding`（`bge-m3-embedding`，`encoding_format="float"`），回傳 1024 維浮點數向量。
   * 語意重排：`POST /v1/rerank`，模型 `Furen-reranker`，接受標準 `Authorization: Bearer` 標頭，回傳 `{"results": [{"index": int, "relevance_score": float, ...}]}`。
 * **使用邊界**：`Embedding` 與 `Furen-reranker` 僅用於本機 AML 參考指引與已保存歷史案件之語意比對（輔助專責人員複核），**絕不**用於取代確定性規則計算或 `grounding/` 逐筆證據核對。
+
+
+## 5. Etherscan V2 同地址多鏈快篩與官方公開跨鏈橋合約清單（2026-12-02 查證）
+
+* **最近查證日期**：2026-12-02
+* **同地址多鏈快篩（`probe_evm_multichain_activity`）**：
+  * 針對同一個 EVM `0x` 地址，透過共用同一個 `RetryingHttpClient`（嚴格套用 `ETHERSCAN_RPS` token bucket 限流、逾時與指數退避重試），對 `config/evm_chains.toml` 中標示 `free_tier = true` 之主網（Ethereum `1`、Polygon PoS `137`、Arbitrum One `42161`、Linea `59144`、Scroll `534352`、Mantle `5000`）依序執行 `page=1&offset=5&sort=desc` 之輕量探測（`txlist` 與 `tokentx`）。
+  * 單一鏈發生錯誤（例如臨時限速或使用者勾選付費層鏈但使用免費金鑰）時，將錯誤記載於該鏈 `error_note` 並優雅降級，不中斷其他鏈之探測結果。
+* **離線官方公開跨鏈橋合約清單（`config/evm_bridges.toml`）**：
+  * 僅收錄具官方開發者文件可查證之標準跨鏈橋合約（Polygon PoS `RootChainManagerProxy`／`ERC20PredicateProxy`、Arbitrum One `Bridge`／`Delayed Inbox`、Linea `L1MessageService`、Scroll `L1GatewayRouter`／`L1ScrollMessenger`、Mantle／OP Mainnet／Base `L1StandardBridge` 與 `L2StandardBridge`、Ronin Bridge `Mainchain Gateway Proxy`），並逐筆保留 `source_url` 與 `verified_on`。
+  * 採純離線比對（零外部 API 呼叫），命中時僅輸出中性提示（「疑似與公開跨鏈橋合約互動，建議執行同地址多鏈快篩或切換目標鏈續追」），不自動斷定跨鏈對端收款身分。

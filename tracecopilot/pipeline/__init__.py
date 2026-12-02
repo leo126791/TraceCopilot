@@ -3,6 +3,8 @@
 from tracecopilot.detect import (
     AssetBaselineMetric,
     BehavioralRadarSummary,
+    BridgeContractEntry,
+    BridgeInteractionAlert,
     BtcHeuristicCluster,
     DustPoisonAlert,
     FlowShareItem,
@@ -12,10 +14,12 @@ from tracecopilot.detect import (
     UpstreamTaintMatch,
     WatchlistEntry,
     WatchlistHit,
+    load_evm_bridges,
     load_ofac_watchlist,
     make_tx_filter_key,
     normalize_watchlist_key,
 )
+from tracecopilot.ingest import EvmChainProbeHit
 from tracecopilot.llm import RetrievalSummary, RetrievedMatch
 from tracecopilot.pipeline.benchmarks import (
     BENCHMARK_CASES,
@@ -30,6 +34,7 @@ from tracecopilot.pipeline.evidence_pack import (
     EvidencePackage,
     build_evidence_package,
 )
+from tracecopilot.pipeline.multichain import scan_evm_multichain_activity
 from tracecopilot.pipeline.qa import (
     PRESET_QA_QUESTIONS,
     CaseQAResponse,
@@ -66,10 +71,13 @@ __all__ = [
     "BenchmarkCaseSpec",
     "BenchmarkLoadResult",
     "BenchmarkStep",
+    "BridgeContractEntry",
+    "BridgeInteractionAlert",
     "BtcHeuristicCluster",
     "CaseQAResponse",
     "DustPoisonAlert",
     "EvidencePackage",
+    "EvmChainProbeHit",
     "FlowShareItem",
     "ForensicsAnalysis",
     "GasSeedingAlert",
@@ -92,6 +100,7 @@ __all__ = [
     "load_benchmark_case",
     "load_case_result",
     "load_custom_watchlist",
+    "load_evm_bridges",
     "load_ofac_watchlist",
     "make_tx_filter_key",
     "merge_demo_and_user_tags",
@@ -100,5 +109,6 @@ __all__ = [
     "retrieve_case_references",
     "run_investigation",
     "save_case_result",
+    "scan_evm_multichain_activity",
     "upsert_address_tag",
 ]

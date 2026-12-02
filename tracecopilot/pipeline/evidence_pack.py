@@ -337,6 +337,20 @@ def _build_alerts_csv(
             ]
         )
 
+    for br in forensics.bridge_alerts:
+        writer.writerow(
+            [
+                "bridge_interaction",
+                _csv_safe(f"{br.protocol_name} ({br.direction})"),
+                "OFFICIAL_PUBLIC",
+                _csv_safe(br.bridge_address),
+                _csv_safe(f"peer={br.peer_network}; amount={br.amount_display}"),
+                str(br.tx_count),
+                _csv_safe(", ".join(br.tx_hashes[:10])),
+                _csv_safe(br.summary_zh),
+            ]
+        )
+
     return buf.getvalue().encode("utf-8-sig")
 
 
