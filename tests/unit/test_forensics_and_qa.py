@@ -727,3 +727,54 @@ def test_seven_edge_case_regressions(tmp_path: Path) -> None:
     assert degraded_sem.used_reranker is False
     assert len(degraded_sem.aml_matches) > 0
     assert any("降級" in w for w in degraded_sem.warnings)
+
+
+def test_ofac_sdn_snapshot_integrity_and_mvp_chain_filtering() -> None:
+    import re
+
+    from tracecopilot.detect import match_sanctions_watchlist
+    from tracecopilot.ingest import validate_btc_address
+
+    entries = load_ofac_watchlist()
+    eth_entries = [e for e in entries if e.chain == "ethereum"]
+    btc_entries = [e for e in entries if e.chain == "bitcoin"]
+
+    # Preserved 8 original entries + synced OFAC snapshot (0xB10C lists filtered to MVP chains)
+    assert len(eth_entries) >= 120
+    assert len(btc_entries) >= 500
+
+    eth_re = re.compile(r"^0x[0-9a-f]{40}$")
+    for entry in eth_entries:
+        assert eth_re.fullmatch(entry.address), f"Invalid EVM OFAC address: {entry.address}"
+        assert not entry.address.startswith("T")
+
+    for entry in btc_entries:
+        validate_btc_address(entry.address)
+
+    # Verify newly synced USDT-ERC20 OFAC entry matches deterministically
+    sample_synced_eth = "0x175d44451403edf28469df03a9280c1197adb92c"
+    bundle = CaseBundle(
+        case_id="ofac-sync-check",
+        chain=Chain.ETHEREUM,
+        target_address=TARGET_ETH,
+        transactions=[
+            EvmTransfer(
+                tx_hash="0x" + "9" * 64,
+                log_index=0,
+                block_time=T0,
+                from_addr=TARGET_ETH,
+                to_addr=sample_synced_eth,
+                asset_symbol="USDT",
+                asset_contract="0xdac17f958d2ee523a2206206994597c13d831ec7",
+                decimals=6,
+                amount_raw="1000000",
+                amount=Decimal("1"),
+                provenance=_prov(),
+            )
+        ],
+        coverage=Coverage(requested=50, returned=1, complete=True, oldest=T0, newest=T0, notes=[]),
+    )
+    hits = match_sanctions_watchlist(bundle, entries)
+    assert len(hits) == 1
+    assert hits[0].address == sample_synced_eth
+    assert hits[0].entry.source_kind == "official_ofac"
