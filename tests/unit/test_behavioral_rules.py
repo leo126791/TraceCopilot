@@ -162,3 +162,27 @@ def test_normal_wallet_does_not_false_positive() -> None:
     assert severity == "info"
     assert "未觸發異常態樣" in headline
     assert any("允許自動分頁抓取全部歷史交易" in b for b in bullets)
+
+
+def test_upstream_taint_does_not_cycle_back_to_target_address() -> None:
+    from tracecopilot.detect import WatchlistEntry, trace_upstream_taint
+
+    t0 = datetime(2026, 11, 1, 10, 0, tzinfo=UTC)
+    bundle = _bundle(
+        [
+            _evm_tx("0x" + "1" * 64, t0, TARGET, SENDER, "100"),
+            _evm_tx("0x" + "2" * 64, t0 + timedelta(minutes=10), SENDER, TARGET, "90"),
+        ]
+    )
+    wl = [
+        WatchlistEntry(
+            chain="ethereum",
+            address=TARGET,
+            program="DPRK3",
+            designation="Test OFAC",
+            source_kind="official_ofac",
+            published_date="2022-04-14",
+            source_url="https://ofac.treasury.gov/",
+        )
+    ]
+    assert trace_upstream_taint(bundle, max_hops=3, watchlist_entries=wl) is None

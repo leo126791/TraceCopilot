@@ -180,6 +180,9 @@ def trace_upstream_taint(
             )
 
         for edge in reverse_edges.get(curr_norm, ()):
+            # Do not cycle back to target_address itself or previously visited path nodes.
+            if edge.sender_norm == target_norm:
+                continue
             # Upstream funding must not occur AFTER the downstream spend it supposedly funded.
             if max_time is not None and edge.block_time is not None and edge.block_time > max_time:
                 continue
