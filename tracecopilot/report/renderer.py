@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 from tracecopilot.domain import (
+    BtcLeg,
     BtcTransaction,
     CaseBundle,
     Chain,
@@ -100,7 +101,31 @@ def _find_bundled_font_uri() -> str | None:
     return None
 
 
-def _build_tx_row(tx: EvmTransfer | BtcTransaction) -> _TxRow:
+_MAX_PDF_BTC_LEGS_PER_SIDE = 8
+
+
+def _summarize_btc_legs(legs: list[BtcLeg], *, target_lower: str) -> str:
+    if len(legs) <= _MAX_PDF_BTC_LEGS_PER_SIDE:
+        return "; ".join(
+            f"{leg.address or '<non-standard-script>'} ({leg.value_sat} sat)" for leg in legs
+        )
+    priority = [leg for leg in legs if (leg.address or "").lower() == target_lower]
+    others = sorted(
+        [leg for leg in legs if (leg.address or "").lower() != target_lower],
+        key=lambda item: (-item.value_sat, item.index),
+    )
+    selected = [*priority, *others[: max(0, _MAX_PDF_BTC_LEGS_PER_SIDE - len(priority))]]
+    selected.sort(key=lambda item: item.index)
+    omitted = max(0, len(legs) - len(selected))
+    head = "; ".join(
+        f"{leg.address or '<non-standard-script>'} ({leg.value_sat} sat)" for leg in selected
+    )
+    return (
+        f"{head}; ...（另有 {omitted} 筆 UTXO，共 {len(legs)} 筆，完整明細見數位證物包 CSV/JSON）"
+    )
+
+
+def _build_tx_row(tx: EvmTransfer | BtcTransaction, *, target_lower: str = "") -> _TxRow:
     if isinstance(tx, EvmTransfer):
         safe_symbol = _sanitize_symbol(tx.asset_symbol)
         return _TxRow(
@@ -111,12 +136,8 @@ def _build_tx_row(tx: EvmTransfer | BtcTransaction) -> _TxRow:
             to_summary=tx.to_addr or "<contract-creation>",
             amount_summary=f"{tx.amount} {safe_symbol}",
         )
-    in_summary = "; ".join(
-        f"{leg.address or '<non-standard-script>'} ({leg.value_sat} sat)" for leg in tx.inputs
-    )
-    out_summary = "; ".join(
-        f"{leg.address or '<non-standard-script>'} ({leg.value_sat} sat)" for leg in tx.outputs
-    )
+    in_summary = _summarize_btc_legs(tx.inputs, target_lower=target_lower)
+    out_summary = _summarize_btc_legs(tx.outputs, target_lower=target_lower)
     total_out_sat = sum(leg.value_sat for leg in tx.outputs)
     status_prefix = "" if tx.confirmed else "[未確認] "
     return _TxRow(
@@ -292,7 +313,10 @@ def render_report_html(
         finding_rows=finding_rows,
         verified_red_flags=verified_flags,
         unverified_red_flags=unverified_flags,
-        tx_rows=[_build_tx_row(tx) for tx in bundle.transactions],
+        tx_rows=[
+            _build_tx_row(tx, target_lower=bundle.target_address.lower())
+            for tx in bundle.transactions
+        ],
         provenance_rows=_build_provenance_rows(bundle),
         show_etherscan_attribution=bundle.chain == Chain.ETHEREUM,
         coverage_requested=bundle.coverage.requested,

@@ -12,10 +12,11 @@ from zoneinfo import ZoneInfo
 
 import networkx as nx
 
-from tracecopilot.domain import BtcTransaction, CaseBundle, Chain, EvmTransfer, Finding
+from tracecopilot.domain import BtcLeg, BtcTransaction, CaseBundle, Chain, EvmTransfer, Finding
 
 EDGE_DERIVATION_EVM = "evm_direct_transfer"
 EDGE_DERIVATION_BTC = "utxo_tx_hub"
+MAX_BTC_DISPLAY_LEGS_PER_SIDE = 12
 
 COLOR_TARGET = "#1d4ed8"
 COLOR_FLAGGED = "#dc2626"
@@ -47,6 +48,7 @@ class GraphMetadata:
     finding_tx_count: int
     derived_edge_count: int
     legend_items: tuple[tuple[str, str], ...]
+    omitted_btc_legs: int = 0
 
 
 def _sanitize_symbol(raw: str) -> str:
@@ -185,6 +187,33 @@ def _add_evm_edge(
     )
 
 
+def _select_display_btc_legs(
+    legs: list[BtcLeg],
+    *,
+    target_lower: str,
+    flagged_addrs: set[str],
+    max_legs: int,
+) -> tuple[list[BtcLeg], int]:
+    """Bound giant UTXO fan-in/fan-out for readable graph rendering while keeping key legs."""
+    if len(legs) <= max_legs:
+        return legs, 0
+
+    priority_legs: list[BtcLeg] = []
+    other_legs: list[BtcLeg] = []
+    for leg in legs:
+        addr_lower = (leg.address or "").lower()
+        if addr_lower == target_lower or addr_lower in flagged_addrs:
+            priority_legs.append(leg)
+        else:
+            other_legs.append(leg)
+
+    other_legs.sort(key=lambda item: (-item.value_sat, item.index))
+    remaining_slots = max(0, max_legs - len(priority_legs))
+    selected = [*priority_legs, *other_legs[:remaining_slots]]
+    selected.sort(key=lambda item: item.index)
+    return selected, max(0, len(legs) - len(selected))
+
+
 def _add_btc_utxo_hub(
     graph: nx.MultiDiGraph,
     tx: BtcTransaction,
@@ -192,18 +221,39 @@ def _add_btc_utxo_hub(
     target_lower: str,
     flagged_addrs: set[str],
     tx_patterns: dict[str, list[str]],
-) -> int:
+    max_legs_per_side: int = MAX_BTC_DISPLAY_LEGS_PER_SIDE,
+) -> tuple[int, int]:
+    display_inputs, omitted_in = _select_display_btc_legs(
+        tx.inputs,
+        target_lower=target_lower,
+        flagged_addrs=flagged_addrs,
+        max_legs=max_legs_per_side,
+    )
+    display_outputs, omitted_out = _select_display_btc_legs(
+        tx.outputs,
+        target_lower=target_lower,
+        flagged_addrs=flagged_addrs,
+        max_legs=max_legs_per_side,
+    )
+
     patterns = tuple(tx_patterns.get(tx.tx_hash.lower(), ()))
     flagged = bool(patterns)
     hub_id = f"tx:{tx.tx_hash}"
     time_str = _format_time_taipei(tx.block_time)
     pattern_line = f"<br>疑似態樣：{html.escape(', '.join(patterns))}" if flagged else ""
+    omitted_line = (
+        f"<br>圖譜精簡顯示：輸入保留 {len(display_inputs)}/{len(tx.inputs)} 筆、"
+        f"輸出保留 {len(display_outputs)}/{len(tx.outputs)} 筆（完整 UTXO 見明細與證物包）"
+        if (omitted_in > 0 or omitted_out > 0)
+        else ""
+    )
     hub_title = (
         f"BTC 交易中繼節點（utxo_tx_hub）"
         f"<br>TxHash: {html.escape(tx.tx_hash)}"
         f"<br>狀態：{'已確認' if tx.confirmed else '未確認'}"
         f"<br>時間：{html.escape(time_str)}"
         f"{pattern_line}"
+        f"{omitted_line}"
     )
     if hub_id not in graph:
         graph.add_node(
@@ -219,7 +269,7 @@ def _add_btc_utxo_hub(
     edge_color = COLOR_FLAGGED if flagged else COLOR_EDGE_BTC
     edges_added = 0
 
-    for leg in tx.inputs:
+    for leg in display_inputs:
         if leg.address is None:
             src = _ensure_special_node(
                 graph,
@@ -259,7 +309,7 @@ def _add_btc_utxo_hub(
         )
         edges_added += 1
 
-    for leg in tx.outputs:
+    for leg in display_outputs:
         if leg.address is None:
             dst = _ensure_special_node(
                 graph,
@@ -299,12 +349,14 @@ def _add_btc_utxo_hub(
         )
         edges_added += 1
 
-    return edges_added
+    return edges_added, omitted_in + omitted_out
 
 
 def build_transaction_graph(
     bundle: CaseBundle,
     findings: list[Finding],
+    *,
+    max_btc_legs_per_side: int = MAX_BTC_DISPLAY_LEGS_PER_SIDE,
 ) -> tuple[nx.MultiDiGraph, GraphMetadata]:
     """Build a deterministic ``nx.MultiDiGraph`` styled solely from ``bundle`` and ``findings``."""
     graph = nx.MultiDiGraph()
@@ -327,6 +379,7 @@ def build_transaction_graph(
     )
 
     derived_edge_count = 0
+    omitted_btc_legs = 0
     for tx in bundle.transactions:
         if isinstance(tx, EvmTransfer):
             _add_evm_edge(
@@ -337,13 +390,16 @@ def build_transaction_graph(
                 tx_patterns=tx_patterns,
             )
         else:
-            derived_edge_count += _add_btc_utxo_hub(
+            added, omitted = _add_btc_utxo_hub(
                 graph,
                 tx,
                 target_lower=target_lower,
                 flagged_addrs=flagged_addrs,
                 tx_patterns=tx_patterns,
+                max_legs_per_side=max_btc_legs_per_side,
             )
+            derived_edge_count += added
+            omitted_btc_legs += omitted
 
     edge_derivation = EDGE_DERIVATION_BTC if bundle.chain == Chain.BITCOIN else EDGE_DERIVATION_EVM
     legend: list[tuple[str, str]] = [
@@ -364,5 +420,6 @@ def build_transaction_graph(
         finding_tx_count=len(tx_patterns),
         derived_edge_count=derived_edge_count,
         legend_items=tuple(legend),
+        omitted_btc_legs=omitted_btc_legs,
     )
     return graph, meta

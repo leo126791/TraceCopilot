@@ -253,3 +253,46 @@ def test_empty_bundle_and_pyvis_html_export(tmp_path: Path) -> None:
     html_content = out_file.read_text(encoding="utf-8")
     assert "vis" in html_content
     assert "<script>alert(1)</script>" not in html_content
+
+
+def test_btc_graph_bounds_giant_batch_utxo_legs_while_keeping_priority_nodes() -> None:
+    flagged_peer = "bc1qflaggedpeer00000000000000000000000000"
+    outputs = [
+        BtcLeg(index=i, address=f"bc1qbatch{i:04d}0000000000000000000000000", value_sat=1000 + i)
+        for i in range(48)
+    ]
+    # Include tiny 1-sat target and 2-sat flagged legs that must NOT be dropped
+    outputs.append(BtcLeg(index=48, address=BTC_TARGET, value_sat=1))
+    outputs.append(BtcLeg(index=49, address=flagged_peer, value_sat=2))
+
+    tx = BtcTransaction(
+        tx_hash=BTC_TX_1,
+        confirmed=True,
+        block_time=T0,
+        inputs=[BtcLeg(index=0, address=BTC_TARGET, value_sat=500_000)],
+        outputs=outputs,
+        provenance=_prov("blockstream_esplora:address_txs"),
+    )
+    bundle = CaseBundle(
+        case_id="case-btc-giant",
+        chain=Chain.BITCOIN,
+        target_address=BTC_TARGET,
+        transactions=[tx],
+        coverage=Coverage(requested=25, returned=1, complete=True, oldest=T0, newest=T0, notes=[]),
+    )
+    finding = Finding(
+        pattern="smurfing",
+        tx_hashes=[BTC_TX_1],
+        addresses=[BTC_TARGET, flagged_peer],
+        params={"recipient_count": 50},
+        score_contribution=30,
+        rule_version="0.1.0",
+        provisional=True,
+    )
+
+    graph, meta = build_transaction_graph(bundle, [finding])
+    assert meta.omitted_btc_legs == 38  # 50 outputs capped to 12
+    assert meta.derived_edge_count == 13  # 1 input + 12 displayed outputs
+    assert BTC_TARGET in graph.nodes
+    assert flagged_peer in graph.nodes
+    assert "圖譜精簡顯示" in graph.nodes[f"tx:{BTC_TX_1}"]["title"]

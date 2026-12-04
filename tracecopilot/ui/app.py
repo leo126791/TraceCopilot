@@ -30,7 +30,7 @@ from tracecopilot.config import (
     load_models_catalog,
     resolve_evm_chain_spec,
 )
-from tracecopilot.domain import CaseBundle, Chain, PipelineResult
+from tracecopilot.domain import BtcTransaction, CaseBundle, Chain, PipelineResult
 from tracecopilot.ingest import IngestError, InvalidAddressError, validate_btc_address
 from tracecopilot.pipeline import (
     BENCHMARK_CASES,
@@ -1598,10 +1598,21 @@ def _render_result(
             "點擊任一節點或下方「關聯地址清單」任一列，即可開啟詳細資料並選擇「調查此地址」。"
         )
         if bundle.chain == Chain.BITCOIN:
-            st.info(
+            omitted_legs = sum(
+                max(0, len(tx.inputs) - 12) + max(0, len(tx.outputs) - 12)
+                for tx in bundle.transactions
+                if isinstance(tx, BtcTransaction)
+            )
+            btc_hint = (
                 "比特幣（UTXO）圖譜採交易中繼節點二分圖（utxo_tx_hub），虛線均為「UTXO 關聯邊（推導檢視）」，"
                 "保留多輸入／多輸出結構，非一對一直接付款配對。"
             )
+            if omitted_legs > 0:
+                btc_hint += (
+                    f"（偵測到超大型批次交易，圖譜各交易中繼點已精簡省略 {omitted_legs} 筆次要 UTXO 分支，"
+                    "優先保留查詢地址、涉入態樣與最大金額；完整明細請見「交易明細」或數位證物包）"
+                )
+            st.info(btc_hint)
         node_details = build_node_details_map(
             bundle,
             result.findings,

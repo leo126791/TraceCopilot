@@ -300,3 +300,36 @@ def test_export_report_pdf_generates_valid_pdf_via_weasyprint(tmp_path: Path) ->
     raw_bytes = pdf_path.read_bytes()
     assert raw_bytes.startswith(b"%PDF-")
     assert len(raw_bytes) > 5_000
+
+
+def test_report_summarizes_giant_btc_batch_legs_with_disclosure() -> None:
+    outputs = [
+        BtcLeg(index=i, address=f"bc1qbatch{i:04d}0000000000000000000000000", value_sat=1000 + i)
+        for i in range(49)
+    ]
+    outputs.append(BtcLeg(index=49, address=BTC_TARGET, value_sat=5))
+    giant_tx = BtcTransaction(
+        tx_hash=BTC_TX_1,
+        confirmed=True,
+        block_time=T0,
+        inputs=[BtcLeg(index=0, address=BTC_TARGET, value_sat=500_000)],
+        outputs=outputs,
+        provenance=_prov("blockstream_esplora:address_txs"),
+    )
+    bundle = CaseBundle(
+        case_id="case-report-btc-giant",
+        chain=Chain.BITCOIN,
+        target_address=BTC_TARGET,
+        transactions=[giant_tx],
+        coverage=Coverage(requested=25, returned=1, complete=True, oldest=T0, newest=T0, notes=[]),
+    )
+    html_out = render_report_html(
+        bundle=bundle,
+        findings=[],
+        risk_score=0,
+        explanation=None,
+        grounding=None,
+        typology_path=TYPOLOGY_TOML,
+    )
+    assert "另有 42 筆 UTXO，共 50 筆" in html_out
+    assert BTC_TARGET in html_out
