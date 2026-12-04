@@ -822,3 +822,138 @@ def build_multichain_scan_rows(
             }
         )
     return rows
+
+
+def _describe_finding_zh(f: Finding) -> str:
+    """Format one deterministic ``Finding`` into a concise, plain-Chinese diagnostic bullet."""
+    p = f.params
+    sig = str(p.get("signal_type") or "")
+    tx_preview = f.tx_hashes[0] if f.tx_hashes else "-"
+    if sig == "gas_fee_seeding":
+        return (
+            f"Gas 預注資後快速轉出：由 {p.get('gas_provider', '-')} 轉入 {p.get('gas_amount', '-')} "
+            f"後約 {p.get('delay_seconds', '-')} 秒內轉出 {p.get('token_amount', '-')}（Tx: {tx_preview}）。"
+        )
+    if sig == "bridge_interaction":
+        return (
+            f"跨鏈橋交互（{p.get('protocol', '-')}／{p.get('peer_network', '-')}）："
+            f"合計 {p.get('total_amount', '-')} {p.get('asset', '')}（Tx: {tx_preview}）。"
+        )
+    if sig == "high_turnover_sweep":
+        return (
+            f"跨日高比例單向清空（{p.get('span_days', '-')} 天內）：{p.get('asset', '')} "
+            f"流入 {p.get('total_in', '-')}、流出 {p.get('total_out', '-')}（流出比 {p.get('out_to_in_ratio_pct', '-')}%，"
+            f"僅流向 {p.get('unique_recipients', '-')} 個地址，Tx: {tx_preview}）。"
+        )
+    if f.pattern == "pass_through":
+        mode_tag = (
+            "24 小時內中繼過水"
+            if p.get("relay_mode") == "extended_24h_relay"
+            else "快進快出（30 分鐘內）"
+        )
+        return (
+            f"{mode_tag}：{p.get('asset', '')} 流入 {p.get('total_in', '-')}、"
+            f"流出 {p.get('total_out', '-')}（流出比 {p.get('out_to_in_ratio_pct', '-')}%，Tx: {tx_preview}）。"
+        )
+    if f.pattern == "baseline_spike" and p.get("spike_mode") == "dormant_activation":
+        return (
+            f"休眠錢包突然喚醒：沉寂 {p.get('dormant_days', '-')} 天後出現 {p.get('asset', '')} "
+            f"單筆 {p.get('spike_amount', '-')} 資金異動（Tx: {tx_preview}）。"
+        )
+    if f.pattern in ("baseline_spike", "baseline_spike_taint"):
+        return (
+            f"歷史均量異常暴衝（{p.get('spike_ratio', '-')} 倍）：{p.get('asset', '')} "
+            f"單筆達 {p.get('spike_amount', '-')}（Tx: {tx_preview}）。"
+        )
+    if f.pattern == "smurfing":
+        return (
+            f"短時多筆分散轉出（Smurfing）：{p.get('asset', '')} 共 {p.get('tx_count', '-')} 筆"
+            f"流向 {p.get('unique_recipients', '-')} 個接收地址（Tx: {tx_preview}）。"
+        )
+    if f.pattern == "rapid_aggregation":
+        return (
+            f"短時多源快速歸集：{p.get('asset', '')} 自 {p.get('unique_senders', '-')} 個來源地址"
+            f"匯入 {p.get('tx_count', '-')} 筆（Tx: {tx_preview}）。"
+        )
+    if f.pattern == "peel_chain":
+        return f"疑似剝皮鏈（Peel Chain）：連續 {p.get('hop_count', '-')} 跳遞減轉移（Tx: {tx_preview}）。"
+    if f.pattern == "fresh_wallet_throughput":
+        return (
+            f"新設錢包短時大額吞吐：啟用 {p.get('wallet_age_hours', '-')} 小時內處理 "
+            f"{p.get('asset', '')} {p.get('volume', '-')}（Tx: {tx_preview}）。"
+        )
+    return f"檢出 {f.pattern} 態樣（佐證 {len(f.tx_hashes)} 筆，Tx: {tx_preview}）。"
+
+
+def build_behavioral_diagnosis_summary(
+    bundle: CaseBundle,
+    findings: Sequence[Finding],
+    forensics: ForensicsAnalysis,
+) -> tuple[Literal["warning", "info"], str, list[str]]:
+    """Build a top-of-page plain-Chinese behavioral diagnosis summary (no OFAC required)."""
+    if findings:
+        bullets = [_describe_finding_zh(f) for f in findings[:6]]
+        if len(findings) > 6:
+            bullets.append(
+                f"另有 {len(findings) - 6} 項異常態樣，請見下方「異常態樣與動態雷達」明細。"
+            )
+        return (
+            "warning",
+            f"共檢出 {len(findings)} 項可疑鏈上行為態樣（純行為與結構比對，供人工複核）：",
+            bullets,
+        )
+
+    target_norm = normalize_watchlist_key(bundle.target_address)
+    in_count = 0
+    out_count = 0
+    counterparties: set[str] = set()
+    for tx in bundle.transactions:
+        if isinstance(tx, EvmTransfer):
+            f_n = normalize_watchlist_key(tx.from_addr)
+            t_n = normalize_watchlist_key(tx.to_addr) if tx.to_addr else ""
+            if t_n == target_norm and f_n != target_norm:
+                in_count += 1
+                counterparties.add(f_n)
+            elif f_n == target_norm and t_n != target_norm:
+                out_count += 1
+                counterparties.add(t_n)
+        elif isinstance(tx, BtcTransaction):
+            is_in = any(
+                leg.address is not None and normalize_watchlist_key(leg.address) == target_norm
+                for leg in tx.inputs
+            )
+            is_out = any(
+                leg.address is not None and normalize_watchlist_key(leg.address) == target_norm
+                for leg in tx.outputs
+            )
+            if is_out and not is_in:
+                in_count += 1
+            elif is_in:
+                out_count += 1
+            for leg in [*tx.inputs, *tx.outputs]:
+                if leg.address is not None:
+                    addr_n = normalize_watchlist_key(leg.address)
+                    if addr_n != target_norm:
+                        counterparties.add(addr_n)
+
+    bullets = [
+        f"目前納入視窗內共有轉入 {in_count} 筆、轉出 {out_count} 筆，往來對手地址 {len(counterparties)} 個。",
+    ]
+    if forensics.dust_poison_alerts:
+        bullets.append(
+            f"另檢出 {len(forensics.dust_poison_alerts)} 筆極小額粉塵／疑似投毒訊號，可於下方明細檢視。"
+        )
+    if not bundle.coverage.complete:
+        bullets.append(
+            f"目前資料涵蓋尚未完整（{bundle.coverage.returned} / {bundle.coverage.requested} 筆）；"
+            "若為長期或高頻地址，建議展開「深入追蹤與過濾門檻」勾選「允許自動分頁抓取全部歷史交易」後重跑。"
+        )
+    else:
+        bullets.append(
+            "在完整視窗內未達快進快出（30 分鐘／24 小時 ≥ 85%）、跨日單向清空、拆分／歸集、剝皮鏈、休眠喚醒（≥ 14 天）或 Gas 代付門檻。"
+        )
+    return (
+        "info",
+        "純鏈上行為規則目前未觸發異常態樣（0 項），實際進出統計如下：",
+        bullets,
+    )

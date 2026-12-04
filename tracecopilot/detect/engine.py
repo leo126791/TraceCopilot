@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from tracecopilot.config import RuleConfig
 from tracecopilot.detect.base import Detector
 from tracecopilot.detect.baseline_taint import BaselineSpikeTaintDetector
+from tracecopilot.detect.behavior import BehavioralSignalsDetector
 from tracecopilot.detect.forensics import WatchlistEntry
 from tracecopilot.detect.fresh_wallet import FreshWalletThroughputDetector
 from tracecopilot.detect.pass_through import PassThroughDetector
@@ -22,6 +23,7 @@ DEFAULT_DETECTORS: tuple[Detector, ...] = (
     PassThroughDetector(),
     FreshWalletThroughputDetector(),
     BaselineSpikeTaintDetector(),
+    BehavioralSignalsDetector(),
 )
 
 
@@ -39,6 +41,7 @@ def build_default_detectors(
         PassThroughDetector(),
         FreshWalletThroughputDetector(),
         BaselineSpikeTaintDetector(watchlist_entries=watchlist_entries),
+        BehavioralSignalsDetector(),
     )
 
 

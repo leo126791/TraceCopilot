@@ -69,6 +69,7 @@ from tracecopilot.ui.forensic_views import (
     DirectionFilter,
     TimelineGranularity,
     build_behavioral_baseline_rows,
+    build_behavioral_diagnosis_summary,
     build_bridge_alert_rows,
     build_bridge_catalog_rows,
     build_btc_cluster_rows,
@@ -1487,6 +1488,15 @@ def _render_result(
     col2.metric("觸發異常態樣數", len(result.findings))
     col3.metric("納入交易筆數", f"{cov.returned} / {cov.requested}")
     col4.metric("資料完整度", "完整" if cov.complete else "部分／截斷")
+
+    diag_severity, diag_headline, diag_bullets = build_behavioral_diagnosis_summary(
+        bundle, result.findings, forensics
+    )
+    diag_text = f"**{diag_headline}**\n" + "\n".join(f"- {b}" for b in diag_bullets)
+    if diag_severity == "warning":
+        st.warning(diag_text)
+    else:
+        st.info(diag_text)
 
     _render_dynamic_behavior_section(result, radar, render_top_alerts=True)
 

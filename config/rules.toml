@@ -89,3 +89,4 @@ min_baseline_tx_count = 3
 spike_multiplier = "10"
 min_spike_amount_evm = "500"
 min_spike_sat_btc = 500000
+dormant_days = 14

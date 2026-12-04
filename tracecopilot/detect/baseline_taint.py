@@ -404,6 +404,59 @@ class BaselineSpikeTaintDetector:
             )
         return spikes
 
+    def _detect_dormant_activation(
+        self,
+        bundle: CaseBundle,
+        entry: RuleEntry,
+    ) -> list[Finding]:
+        dormant_days = param_int(entry, "dormant_days", 0)
+        if dormant_days <= 0:
+            return []
+        min_spike = (
+            Decimal(param_int(entry, "min_spike_sat_btc", 500_000))
+            if bundle.chain == Chain.BITCOIN
+            else param_decimal(entry, "min_spike_amount_evm", "500")
+        )
+        series = _collect_target_asset_series(bundle)
+        if not series:
+            return []
+
+        min_gap_seconds = dormant_days * 86_400
+        findings: list[Finding] = []
+        for sym in sorted(series.keys()):
+            rows = sorted(series[sym], key=lambda r: (r[0], r[2]))
+            if len(rows) < 2:
+                continue
+            best_gap = 0
+            best_row: tuple[datetime, Decimal, str, list[str]] | None = None
+            for idx in range(1, len(rows)):
+                prev_dt = rows[idx - 1][0]
+                curr_dt, curr_amt, curr_hash, curr_addrs = rows[idx]
+                gap_s = int((curr_dt - prev_dt).total_seconds())
+                if gap_s >= min_gap_seconds and curr_amt >= min_spike and gap_s > best_gap:
+                    best_gap = gap_s
+                    best_row = (curr_dt, curr_amt, curr_hash, curr_addrs)
+            if best_row is None:
+                continue
+            _, wake_amt, wake_hash, wake_addrs = best_row
+            findings.append(
+                Finding(
+                    pattern="baseline_spike",
+                    tx_hashes=[wake_hash],
+                    addresses=dedupe_preserve_order([bundle.target_address, *wake_addrs]),
+                    params={
+                        "asset": sym,
+                        "spike_mode": "dormant_activation",
+                        "dormant_days": best_gap // 86_400,
+                        "spike_amount": format_decimal(wake_amt),
+                    },
+                    score_contribution=entry.score_weight,
+                    rule_version=self.version,
+                    provisional=entry.provisional,
+                )
+            )
+        return findings
+
     def detect(self, bundle: CaseBundle, cfg: RuleConfig) -> list[Finding]:
         taint_entry = get_enabled_rule(cfg, "baseline_spike_taint")
         spike_entry = get_enabled_rule(cfg, "baseline_spike")
@@ -413,7 +466,8 @@ class BaselineSpikeTaintDetector:
 
         spikes = self._evaluate_spike_for_rule(bundle, primary_entry)
         if not spikes:
-            return []
+            dormant_entry = spike_entry if spike_entry is not None else primary_entry
+            return self._detect_dormant_activation(bundle, dormant_entry)
 
         max_hops = param_int(taint_entry, "max_taint_hops", 3) if taint_entry is not None else 0
         taint_match = (

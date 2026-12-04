@@ -10,6 +10,7 @@ from tracecopilot.detect.baseline_taint import (
     compute_asset_baselines,
     trace_upstream_taint,
 )
+from tracecopilot.detect.behavior import BehavioralSignalsDetector
 from tracecopilot.detect.engine import DEFAULT_DETECTORS, build_default_detectors, run_detectors
 from tracecopilot.detect.forensics import (
     BTC_COSPEND_METHOD,
@@ -63,6 +64,7 @@ __all__ = [
     "AssetBaselineMetric",
     "BaselineSpikeTaintDetector",
     "BehavioralRadarSummary",
+    "BehavioralSignalsDetector",
     "BridgeContractEntry",
     "BridgeInteractionAlert",
     "BtcHeuristicCluster",
