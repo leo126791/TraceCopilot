@@ -335,6 +335,135 @@ def test_ui_main_renders_exactly_four_primary_inputs_and_one_advanced_expander(
     assert "報案案號／案件備註" in text_labels
     assert "追蹤幣種" in select_labels
     assert "深入追蹤與過濾門檻" in recorded_expanders
+    all_texts = "\n".join(fake_st.texts)
+    assert "零元交易" in all_texts
+
+
+def test_fetch_all_pagination_and_automatic_zero_value_removal(tmp_path: Path) -> None:
+    import responses
+    from pydantic import SecretStr
+
+    from tracecopilot.domain import BtcTransaction
+    from tracecopilot.ingest import BlockstreamClient, EtherscanClient
+    from tracecopilot.ui import build_transactions_rows
+
+    eth_url = "https://api.etherscan.io/v2/api"
+    btc_url = "https://blockstream.info/api"
+    ds_cfg = DataSourceConfig(
+        etherscan_api_key=SecretStr("dummy-key"),
+        etherscan_rps=100.0,
+        blockstream_rps=100.0,
+    )
+
+    with responses.RequestsMock() as rsps:
+        # Etherscan fetch_all=True requests offset=1000 and strips zero-value rows during pagination
+        rsps.add(
+            responses.GET,
+            eth_url,
+            match=[
+                responses.matchers.query_param_matcher(
+                    {"action": "txlist", "page": "1", "offset": "1000"}, strict_match=False
+                )
+            ],
+            json={
+                "status": "1",
+                "message": "OK",
+                "result": [
+                    {
+                        "hash": TX_0,
+                        "from": TARGET_ETH,
+                        "to": PEER_ETH,
+                        "value": "0",
+                        "timeStamp": "1763121600",
+                    },
+                    {
+                        "hash": TX_1,
+                        "from": TARGET_ETH,
+                        "to": PEER_ETH,
+                        "value": "2000000000000000000",
+                        "timeStamp": "1763121660",
+                    },
+                ],
+            },
+        )
+        rsps.add(
+            responses.GET,
+            eth_url,
+            match=[
+                responses.matchers.query_param_matcher(
+                    {"action": "tokentx", "page": "1", "offset": "1000"}, strict_match=False
+                )
+            ],
+            json={"status": "0", "message": "No transactions found", "result": []},
+        )
+
+        eth_client = EtherscanClient(ds_cfg, data_dir=tmp_path, retry_wait_s=0.0)
+        eth_bundle = eth_client.fetch_case(TARGET_ETH, fetch_all=True)
+        assert eth_bundle.coverage.complete is True
+        assert eth_bundle.coverage.returned == 1
+        assert eth_bundle.coverage.requested == 1
+        assert any("fetch_all=true" in n for n in eth_bundle.coverage.notes)
+        assert any("zero-value" in n for n in eth_bundle.coverage.notes)
+
+        # Blockstream fetch_all=True strips 0-sat total transactions and achieves complete=True
+        rsps.add(
+            responses.GET,
+            f"{btc_url}/address/{BTC_ADDR}/txs",
+            json=[
+                {
+                    "txid": "1" * 64,
+                    "status": {"confirmed": True, "block_time": 1763121600},
+                    "vin": [{"prevout": {"scriptpubkey_address": BTC_ADDR, "value": 1000}}],
+                    "vout": [{"value": 0}],  # Pure 0-sat transaction -> auto-removed
+                },
+                {
+                    "txid": "2" * 64,
+                    "status": {"confirmed": True, "block_time": 1763121660},
+                    "vin": [{"prevout": {"scriptpubkey_address": BTC_ADDR, "value": 50000}}],
+                    "vout": [
+                        {
+                            "scriptpubkey_address": "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa",
+                            "value": 49000,
+                        },
+                        {"value": 0},  # 0-sat OP_RETURN leg alongside positive output
+                    ],
+                },
+            ],
+        )
+        btc_client = BlockstreamClient(ds_cfg, data_dir=tmp_path, retry_wait_s=0.0)
+        btc_bundle = btc_client.fetch_case(BTC_ADDR, fetch_all=True)
+        assert btc_bundle.coverage.complete is True
+        assert btc_bundle.coverage.returned == 1
+        assert btc_bundle.coverage.requested == 1
+        assert any("zero-value" in n for n in btc_bundle.coverage.notes)
+
+    # UI table strips 0-sat OP_RETURN leg from displayed output summary when positive output exists
+    tx_rows = build_transactions_rows(btc_bundle)
+    assert len(tx_rows) == 1
+    assert "(0 sat)" not in tx_rows[0]["去向（To / Outputs）"]
+    assert "49000 sat" in tx_rows[0]["去向（To / Outputs）"]
+
+    # filter_case_transactions(..., hide_zero_value=True) drops legacy saved 0-amount transfers
+    bundle_with_zero = _sample_bundle()
+    zero_tx = EvmTransfer(
+        tx_hash="0x" + "f" * 64,
+        log_index=0,
+        block_time=T0,
+        from_addr=TARGET_ETH,
+        to_addr=PEER_ETH,
+        asset_symbol="USDT",
+        asset_contract="0xdac17f958d2ee523a2206206994597c13d831ec7",
+        decimals=6,
+        amount_raw="0",
+        amount=Decimal("0"),
+        provenance=_prov(),
+    )
+    bundle_with_zero = bundle_with_zero.model_copy(
+        update={"transactions": [zero_tx, *bundle_with_zero.transactions]}
+    )
+    kept = filter_case_transactions(bundle_with_zero, hide_zero_value=True)
+    assert all(isinstance(t, (EvmTransfer, BtcTransaction)) for t in kept)
+    assert len(kept) == 3
 
 
 def test_ui_guardrails_no_unsafe_html_or_accusatory_terms() -> None:

@@ -29,6 +29,7 @@ from tracecopilot.ingest.http import RetryingHttpClient, save_raw_payload
 
 _SAFE_SYMBOL_RE = re.compile(r"[A-Za-z0-9 ._\-]{1,32}")
 _INVALID_ASSET_PLACEHOLDER = "<invalid-token-name>"
+MAX_FETCH_ALL_RECORDS = 5000
 _PAID_PLAN_MARKERS = (
     "free api access is not supported",
     "not supported for this chain",
@@ -199,17 +200,22 @@ class EtherscanClient:
         native_symbol: str = "ETH",
         native_decimals: int = 18,
         sort_order: Literal["desc", "asc"] = "desc",
-    ) -> tuple[list[EvmTransfer], bool]:
+        skip_zero_during_pagination: bool = False,
+    ) -> tuple[list[EvmTransfer], bool, int]:
         chain_id = self._cfg.etherscan_chain_id
         source_api = (
             f"etherscan_v2:{action}" if chain_id == 1 else f"etherscan_v2:chain{chain_id}:{action}"
         )
         transfers: list[EvmTransfer] = []
+        zero_skipped = 0
         complete = True
         page = 1
-        page_size = min(limit, 100)
+        page_size = min(limit, 1000) if limit > 100 else min(limit, 100)
 
         while len(transfers) < limit:
+            if page * page_size > 10_000:
+                complete = False
+                break
             params: dict[str, str | int] = {
                 "chainid": chain_id,
                 "module": "account",
@@ -246,16 +252,18 @@ class EtherscanClient:
                 break
             for idx, item in enumerate(rows):
                 if action == "txlist":
-                    transfers.append(
-                        _normalize_native_tx(
-                            item,
-                            prov,
-                            native_symbol=native_symbol,
-                            native_decimals=native_decimals,
-                        )
+                    norm_tx = _normalize_native_tx(
+                        item,
+                        prov,
+                        native_symbol=native_symbol,
+                        native_decimals=native_decimals,
                     )
                 else:
-                    transfers.append(_normalize_erc20_tx(item, prov, fallback_idx=idx))
+                    norm_tx = _normalize_erc20_tx(item, prov, fallback_idx=idx)
+                if skip_zero_during_pagination and norm_tx.amount <= 0:
+                    zero_skipped += 1
+                    continue
+                transfers.append(norm_tx)
 
             if len(rows) < page_size:
                 break
@@ -264,7 +272,7 @@ class EtherscanClient:
                 break
             page += 1
 
-        return transfers, complete
+        return transfers, complete, zero_skipped
 
     def fetch_first_seen_utc(self, address: str) -> datetime | None:
         """Query earliest-ever native or ERC-20 transfer timestamp (``sort=asc``, offset=1)."""
@@ -389,6 +397,7 @@ class EtherscanClient:
         address: str,
         *,
         limit: int = 50,
+        fetch_all: bool = False,
         case_id: str | None = None,
         filter_zero_value: bool = True,
         lookup_first_seen: bool = False,
@@ -398,27 +407,35 @@ class EtherscanClient:
         normalized_addr = normalize_eth_address(address)
         api_key = self._cfg.require_etherscan_api_key()
         chain_spec = resolve_evm_chain_spec(self._cfg.etherscan_chain_id)
+        effective_limit = MAX_FETCH_ALL_RECORDS if fetch_all else limit
 
         notes: list[str] = []
+        if fetch_all:
+            notes.append(
+                f"fetch_all=true（完整歷史分頁擷取，單次安全上限 {MAX_FETCH_ALL_RECORDS} 筆）"
+            )
         if sort_order == "asc":
             notes.append("window_order=asc（首筆／案發初期交易視窗，由舊到新擷取）")
         complete = True
         collected: list[EvmTransfer] = []
+        early_zero_filtered = 0
         txlist_ok = False
         tokentx_failed = False
 
         try:
-            native_txs, native_complete = self._fetch_action(
+            native_txs, native_complete, native_zeros = self._fetch_action(
                 action="txlist",
                 address=normalized_addr,
                 api_key=api_key,
-                limit=limit,
+                limit=effective_limit,
                 native_symbol=chain_spec.native_symbol,
                 native_decimals=chain_spec.native_decimals,
                 sort_order=sort_order,
+                skip_zero_during_pagination=bool(fetch_all and filter_zero_value),
             )
             txlist_ok = True
             collected.extend(native_txs)
+            early_zero_filtered += native_zeros
             if not native_complete:
                 complete = False
                 notes.append("etherscan txlist reached page limit")
@@ -426,19 +443,21 @@ class EtherscanClient:
             raise
 
         try:
-            erc20_txs, erc20_complete = self._fetch_action(
+            erc20_txs, erc20_complete, erc20_zeros = self._fetch_action(
                 action="tokentx",
                 address=normalized_addr,
                 api_key=api_key,
-                limit=limit,
+                limit=effective_limit,
                 sort_order=sort_order,
+                skip_zero_during_pagination=bool(fetch_all and filter_zero_value),
             )
             collected.extend(erc20_txs)
+            early_zero_filtered += erc20_zeros
             if not erc20_complete:
                 complete = False
                 notes.append("etherscan tokentx reached page limit")
         except IngestError as exc:
-            if not txlist_ok or not collected:
+            if not txlist_ok or (not collected and early_zero_filtered == 0):
                 raise
             tokentx_failed = True
             complete = False
@@ -458,13 +477,13 @@ class EtherscanClient:
 
         if filter_zero_value:
             nonzero = [t for t in merged if t.amount > 0]
-            filtered_count = len(merged) - len(nonzero)
+            filtered_count = early_zero_filtered + (len(merged) - len(nonzero))
             if filtered_count > 0:
                 notes.append(f"filtered {filtered_count} zero-value transfer(s)")
             merged = nonzero
 
         if sort_order == "asc":
-            # Keep the true earliest ``limit`` transfers across native + ERC-20 before re-ordering
+            # Keep the true earliest ``effective_limit`` transfers across native + ERC-20 before re-ordering
             # newest-first within the captured window so later ERC-20 spam cannot evict genesis flows.
             merged.sort(
                 key=lambda t: (
@@ -474,10 +493,10 @@ class EtherscanClient:
                 ),
                 reverse=False,
             )
-            if len(merged) > limit:
-                merged = merged[:limit]
+            if len(merged) > effective_limit:
+                merged = merged[:effective_limit]
                 complete = False
-                notes.append(f"merged earliest transfers truncated to limit={limit}")
+                notes.append(f"merged earliest transfers truncated to limit={effective_limit}")
             merged.sort(
                 key=lambda t: (
                     t.block_time,
@@ -495,10 +514,10 @@ class EtherscanClient:
                 ),
                 reverse=True,
             )
-            if len(merged) > limit:
-                merged = merged[:limit]
+            if len(merged) > effective_limit:
+                merged = merged[:effective_limit]
                 complete = False
-                notes.append(f"merged transfers truncated to limit={limit}")
+                notes.append(f"merged transfers truncated to limit={effective_limit}")
 
         times = [t.block_time for t in merged]
         oldest_time = min(times) if times else None
@@ -521,6 +540,7 @@ class EtherscanClient:
             else f"evm{chain_spec.chain_id}-{normalized_addr[2:10]}"
         )
         default_case_id = base_case_id if sort_order == "desc" else f"{base_case_id}-asc"
+        reported_requested = len(merged) if (fetch_all and complete) else effective_limit
         return CaseBundle(
             case_id=case_id or default_case_id,
             chain=Chain.ETHEREUM,
@@ -529,7 +549,7 @@ class EtherscanClient:
             evm_network=chain_spec.display_name,
             transactions=list(merged),
             coverage=Coverage(
-                requested=limit,
+                requested=reported_requested,
                 returned=len(merged),
                 complete=complete,
                 oldest=oldest_time,

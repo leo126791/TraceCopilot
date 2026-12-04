@@ -289,6 +289,7 @@ def filter_case_transactions(
     selected_assets: Sequence[str] | None = None,
     direction: DirectionFilter = "all",
     min_amount: Decimal = Decimal(0),
+    hide_zero_value: bool = False,
     hide_noisy: bool = False,
     noisy_tx_keys: frozenset[str] = frozenset(),
     after_utc: datetime | None = None,
@@ -300,6 +301,8 @@ def filter_case_transactions(
     filtered: list[EvmTransfer | BtcTransaction] = []
 
     for tx in bundle.transactions:
+        if hide_zero_value and tx_primary_amount(tx) <= Decimal(0):
+            continue
         if after_utc is not None and (tx.block_time is None or tx.block_time < after_utc):
             continue
         sym = _safe_sym(tx.asset_symbol) if isinstance(tx, EvmTransfer) else "BTC (sat)"

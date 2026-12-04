@@ -180,14 +180,22 @@ def build_transactions_rows(
                 }
             )
         elif isinstance(tx, BtcTransaction):
+            pos_in = [leg for leg in tx.inputs if leg.value_sat > 0] or list(tx.inputs)
+            pos_out = [leg for leg in tx.outputs if leg.value_sat > 0] or list(tx.outputs)
+            shown_in = pos_in[:10]
+            shown_out = pos_out[:10]
             in_str = "; ".join(
                 f"{_format_addr_with_tag(leg.address, '<non-standard-script>', user_tags)} ({leg.value_sat} sat)"
-                for leg in tx.inputs
+                for leg in shown_in
             )
+            if len(pos_in) > len(shown_in):
+                in_str += f"; ...（另有 {len(pos_in) - len(shown_in)} 筆輸入）"
             out_str = "; ".join(
                 f"{_format_addr_with_tag(leg.address, '<non-standard-script>', user_tags)} ({leg.value_sat} sat)"
-                for leg in tx.outputs
+                for leg in shown_out
             )
+            if len(pos_out) > len(shown_out):
+                out_str += f"; ...（另有 {len(pos_out) - len(shown_out)} 筆輸出）"
             total_out = sum(leg.value_sat for leg in tx.outputs)
             prefix = "" if tx.confirmed else "[未確認] "
             rows.append(

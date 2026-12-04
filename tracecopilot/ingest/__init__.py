@@ -22,6 +22,7 @@ from tracecopilot.ingest.errors import (
     UpstreamAPIError,
 )
 from tracecopilot.ingest.etherscan import (
+    MAX_FETCH_ALL_RECORDS,
     EtherscanClient,
     EvmChainProbeHit,
     probe_evm_multichain_activity,
@@ -37,6 +38,8 @@ def ingest_address(
     *,
     data_dir: Path = Path("data"),
     limit: int = 50,
+    fetch_all: bool = False,
+    filter_zero_value: bool = True,
     case_id: str | None = None,
     retry_wait_s: float = 0.5,
     lookup_first_seen: bool = False,
@@ -49,6 +52,8 @@ def ingest_address(
         bundle = eth_client.fetch_case(
             address,
             limit=limit,
+            fetch_all=fetch_all,
+            filter_zero_value=filter_zero_value,
             case_id=case_id,
             lookup_first_seen=lookup_first_seen,
             sort_order=sort_order,
@@ -58,6 +63,8 @@ def ingest_address(
         bundle = btc_client.fetch_case(
             address,
             limit=limit,
+            fetch_all=fetch_all,
+            filter_zero_value=filter_zero_value,
             case_id=case_id,
             sort_order=sort_order,
         )
@@ -75,6 +82,7 @@ def ingest_address(
 
 
 __all__ = [
+    "MAX_FETCH_ALL_RECORDS",
     "BlockstreamClient",
     "EtherscanClient",
     "EvmChainProbeHit",

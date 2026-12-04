@@ -449,6 +449,7 @@ def _execute_investigation(
     case_note: str = "",
     tracked_asset: str = "ALL",
     min_amount_raw: str = "0",
+    fetch_all: bool = False,
     scan_multichain: bool = False,
     is_jump: bool = False,
 ) -> None:
@@ -498,6 +499,10 @@ def _execute_investigation(
 
     sig_params = inspect.signature(run_investigation).parameters
     extra_kw: dict[str, Any] = {}
+    if "fetch_all" in sig_params:
+        extra_kw["fetch_all"] = fetch_all
+    if "filter_zero_value" in sig_params:
+        extra_kw["filter_zero_value"] = True
     if "lookup_first_seen" in sig_params:
         extra_kw["lookup_first_seen"] = True
     if "upstream_hops" in sig_params:
@@ -1111,6 +1116,7 @@ def _render_filtered_transactions_tab(
         selected_assets=chosen_assets,
         direction=dir_map.get(dir_label, "all"),
         min_amount=min_amt,
+        hide_zero_value=True,
         hide_noisy=hide_noisy,
         noisy_tx_keys=forensics.noisy_tx_keys,
         after_utc=after_utc,
@@ -1981,7 +1987,18 @@ def _render_intake_panel(
                     key="selected_sort_order_label",
                 )
                 selected_sort_order = _SORT_ORDER_OPTIONS.get(sort_label, "desc")
-                limit = st.slider("單次擷取交易筆數上限", min_value=20, max_value=50, value=50)
+                fetch_all = st.checkbox(
+                    "允許自動分頁抓取全部歷史交易（追求資料完整度「完整」）",
+                    value=False,
+                    key="fetch_all_transactions_checkbox",
+                )
+                if fetch_all:
+                    limit = 5000
+                    st.caption(
+                        "已啟用完整歷史擷取：將自動逐頁抓取全部公開紀錄（單次安全護欄上限 5,000 筆）。"
+                    )
+                else:
+                    limit = st.slider("單次擷取交易筆數上限", min_value=20, max_value=50, value=50)
                 upstream_hops = st.slider(
                     "上游污點追溯層數（Hop）",
                     min_value=1,
@@ -1997,13 +2014,14 @@ def _render_intake_panel(
                     )
             with adv_right:
                 st.write("**過濾門檻與雜訊排除**")
+                st.caption("零元交易（0 金額轉帳與 0 sat 空腳本）已預設自動去除。")
                 global_min_amount_raw = st.text_input(
                     "最低金額過濾門檻",
                     value="0",
                     key="global_min_amount_input",
                 )
                 global_hide_noise = st.checkbox(
-                    "自動濾除零元／粉塵／疑似投毒雜訊",
+                    "一併濾除極小額粉塵與疑似投毒雜訊",
                     value=False,
                     key="global_hide_noise_checkbox",
                 )
@@ -2045,6 +2063,7 @@ def _render_intake_panel(
                 case_note=case_note,
                 tracked_asset=TRACKED_ASSET_OPTIONS.get(tracked_label, "ALL"),
                 min_amount_raw=global_min_amount_raw,
+                fetch_all=bool(fetch_all),
                 scan_multichain=bool(scan_multichain),
                 is_jump=is_jump,
             )

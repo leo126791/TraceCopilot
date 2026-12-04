@@ -93,6 +93,8 @@ class BlockstreamClient:
         address: str,
         *,
         limit: int = 25,
+        fetch_all: bool = False,
+        filter_zero_value: bool = True,
         case_id: str | None = None,
         sort_order: Literal["desc", "asc"] = "desc",
     ) -> CaseBundle:
@@ -100,14 +102,21 @@ class BlockstreamClient:
         canonical_addr = validate_btc_address(address)
         base_url = self._cfg.blockstream_base_url.rstrip("/")
         source_api = "blockstream_esplora:address_txs"
+        effective_limit = 5000 if fetch_all else limit
 
         notes: list[str] = []
+        if fetch_all:
+            notes.append("fetch_all=true（完整歷史分頁擷取，單次安全上限 5000 筆）")
         if sort_order == "asc":
             notes.append("window_order=asc（首筆／案發初期交易視窗，由舊到新擷取）")
         complete = True
         pagination_failed = False
         by_hash: dict[str, BtcTransaction] = {}
-        scan_budget = max(limit * 6, 150) if sort_order == "asc" else limit
+        scan_budget = (
+            max(effective_limit * 6, 150)
+            if (sort_order == "asc" and not fetch_all)
+            else effective_limit
+        )
 
         first_url = f"{base_url}/address/{canonical_addr}/txs"
         first_rows: list[dict[str, Any]] = self._http.get_json(
@@ -170,6 +179,12 @@ class BlockstreamClient:
 
         reached_genesis = (not pagination_failed) and (confirmed_on_page < _CONFIRMED_PAGE_SIZE)
         ordered = list(by_hash.values())
+        if filter_zero_value:
+            nonzero_btc = [t for t in ordered if sum(leg.value_sat for leg in t.outputs) > 0]
+            zero_btc_count = len(ordered) - len(nonzero_btc)
+            if zero_btc_count > 0:
+                notes.append(f"filtered {zero_btc_count} zero-value transaction(s)")
+            ordered = nonzero_btc
 
         if sort_order == "asc":
             if not reached_genesis:
@@ -186,10 +201,10 @@ class BlockstreamClient:
                 reverse=False,
             )
             earliest_btc = next((t.block_time for t in ordered if t.block_time is not None), None)
-            if len(ordered) > limit:
-                ordered = ordered[:limit]
+            if len(ordered) > effective_limit:
+                ordered = ordered[:effective_limit]
                 complete = False
-                notes.append(f"earliest transactions truncated to limit={limit}")
+                notes.append(f"earliest transactions truncated to limit={effective_limit}")
             ordered.sort(
                 key=lambda t: (
                     1 if not t.confirmed else 0,
@@ -208,11 +223,11 @@ class BlockstreamClient:
                 ),
                 reverse=True,
             )
-            if len(ordered) > limit:
-                ordered = ordered[:limit]
+            if len(ordered) > effective_limit:
+                ordered = ordered[:effective_limit]
                 complete = False
-                notes.append(f"transactions truncated to limit={limit}")
-            elif confirmed_on_page >= _CONFIRMED_PAGE_SIZE and len(ordered) >= limit:
+                notes.append(f"transactions truncated to limit={effective_limit}")
+            elif confirmed_on_page >= _CONFIRMED_PAGE_SIZE and len(by_hash) >= effective_limit:
                 complete = False
                 notes.append("additional confirmed history pages may exist")
 
@@ -233,13 +248,14 @@ class BlockstreamClient:
             if sort_order == "desc"
             else f"btc-{canonical_addr[:10]}-asc"
         )
+        reported_requested = len(ordered) if (fetch_all and complete) else effective_limit
         return CaseBundle(
             case_id=case_id or default_case_id,
             chain=Chain.BITCOIN,
             target_address=canonical_addr,
             transactions=list(ordered),
             coverage=Coverage(
-                requested=limit,
+                requested=reported_requested,
                 returned=len(ordered),
                 complete=complete,
                 oldest=oldest_time,

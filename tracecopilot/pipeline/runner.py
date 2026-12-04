@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Sequence
+from decimal import Decimal
 from enum import Enum
 from pathlib import Path
 from typing import Any, Literal
@@ -11,13 +12,16 @@ from typing import Any, Literal
 from tracecopilot.config import AppConfig, ConfigError
 from tracecopilot.detect import build_default_detectors, load_ofac_watchlist, run_detectors
 from tracecopilot.domain import (
+    BtcTransaction,
     CaseBundle,
     Chain,
+    EvmTransfer,
     Finding,
     GroundingReport,
     LLMExplanation,
     PipelineResult,
     PipelineStatus,
+    TransactionRecord,
 )
 from tracecopilot.graph import export_graph_html
 from tracecopilot.grounding import verify_explanation
@@ -45,12 +49,22 @@ GraphExporter = Callable[[CaseBundle, list[Finding], Path], tuple[Path, Any]]
 PdfExporter = Callable[..., Path]
 
 
+def _is_nonzero_tx(tx: TransactionRecord) -> bool:
+    if isinstance(tx, EvmTransfer):
+        return tx.amount > Decimal(0)
+    if isinstance(tx, BtcTransaction):
+        return sum(leg.value_sat for leg in tx.outputs) > 0
+    return True
+
+
 def run_investigation(
     chain: Chain,
     address: str,
     cfg: AppConfig,
     *,
     limit: int = 50,
+    fetch_all: bool = False,
+    filter_zero_value: bool = True,
     case_id: str | None = None,
     llm_client: LLMClient | None | Literal[_Sentinel.UNSET] = _UNSET,
     graph_exporter: GraphExporter | None = None,
@@ -73,7 +87,11 @@ def run_investigation(
             on_stage(stage_text)
 
     # Stage 1: Ingest (with optional first-seen check & bounded upstream taint hops)
-    _notify("1/4 擷取鏈上公開交易資料與上游溯源中...")
+    _notify(
+        "1/4 自動分頁擷取完整鏈上公開交易與上游溯源中..."
+        if fetch_all
+        else "1/4 擷取鏈上公開交易資料與上游溯源中..."
+    )
     try:
         bundle = ingest_address(
             chain,
@@ -81,6 +99,8 @@ def run_investigation(
             cfg.data_sources,
             data_dir=cfg.data_dir,
             limit=limit,
+            fetch_all=fetch_all,
+            filter_zero_value=filter_zero_value,
             case_id=case_id,
             retry_wait_s=retry_wait_s,
             lookup_first_seen=lookup_first_seen,
@@ -90,6 +110,25 @@ def run_investigation(
     except (ConfigError, IngestError) as exc:
         warnings.append(f"資料擷取失敗：{exc}")
         return PipelineResult(status="failed", warnings=warnings)
+
+    if filter_zero_value:
+        nonzero_txs = [tx for tx in bundle.transactions if _is_nonzero_tx(tx)]
+        if len(nonzero_txs) != len(bundle.transactions):
+            dropped = len(bundle.transactions) - len(nonzero_txs)
+            extra_notes = list(bundle.coverage.notes)
+            if not any("zero-value" in n for n in extra_notes):
+                extra_notes.append(f"filtered {dropped} zero-value transfer(s)")
+            bundle = bundle.model_copy(
+                update={
+                    "transactions": nonzero_txs,
+                    "coverage": bundle.coverage.model_copy(
+                        update={
+                            "returned": len(nonzero_txs),
+                            "notes": extra_notes,
+                        }
+                    ),
+                }
+            )
 
     if not bundle.coverage.complete:
         degraded = True
